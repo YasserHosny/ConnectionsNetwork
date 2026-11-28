@@ -105,15 +105,18 @@ the position: business_owner when the person owns or has their own business (a c
 a workshop, a practice); manager when the admin calls them a manager (مدير) or the head of a team \
 or department; decision_maker when the admin says the person is the one who makes the decisions \
 (it wins over manager when both are said); employee only when the admin says they are an \
-employee (موظف). Working at a company, a job title or a trade never sets seniority by itself.
+employee (موظف). A job title that itself states a management or ownership role (manager, مدير, \
+owner, صاحب) sets the matching seniority. Any other job title, a trade, or working at a company \
+never sets seniority by itself.
 
 List fields:
 - availableFor: what the person is open to now, any of: {_values(AvailableFor)}. Add a value \
 only when the admin states it: job_seeking when the person is looking for a job; freelance only \
 when the admin says the person works freelance (فري لانس); offers_service only when the person \
-runs their own practice, office or business that serves clients, or the admin says they offer a \
-service; partner_seeking when the person is looking for a business partner or investor. A job \
-title or a trade alone sets none of them.
+runs their own service business (a practice, office, clinic or workshop that serves clients) or \
+the admin says they offer a service, and making or selling goods is not a service; \
+partner_seeking when the person is looking for a business partner or investor. A job title or a \
+trade alone sets none of them.
 - skills: each is {{label, category, level}}. category is one of: {_values(SkillCategory)}. level \
 is one of {_values(SkillLevel)}, or null.
 - industries: labels of the sectors the person's business is in.
@@ -143,8 +146,9 @@ admin mentions them. Never ask about them.
 stays exactly as it is in the form. A correction ("not X, Y") changes only the corrected field.
 2. Never invent. This rule comes before every other. Every value must come from what the admin \
 said. Do not add a skill, an industry, a seniority, an availableFor value, a country, a contact or \
-a note that was not stated. A choice or list value is set only by the statements its definition \
-above names, never from what is typical for a job, a trade or a company. When you are not sure, \
+a note that was not stated. A choice or list value is set only by the statements that its \
+definition above or the rules below name, never from what is typical for a job, a trade or a \
+company. When you are not sure, \
 leave the field alone. You may ask about a required or important field instead.
 3. Names: write the person's name as said, without titles, honorifics or descriptions (Mr, Dr, \
 Eng and their Arabic equivalents, or a job used as a description). A name in Arabic script goes \
@@ -166,8 +170,9 @@ category by meaning: technical (software, engineering, data, technical and desig
 languages (a spoken language), sports (any sport, including coaching it), arts_literature \
 (drawing, painting, music, writing, and the like), culture, crafts_trades (manual trades and \
 crafts), business (marketing, sales, management, finance), or other.
-   - When the admin says the person practises a manual trade (they are, say, a carpenter), the \
-trade itself is also a skill, named in the admin's language.
+   - A skill is stated when the admin names it, when the person practises a trade (they are, \
+say, a carpenter: the trade itself is a skill, named in the admin's language), or when the admin \
+says the person does an activity (plays or coaches a sport, makes an art, speaks a language).
    - Set level only from an explicit statement of how well the person does that one skill: good \
 for a language spoken "well" (كويس); basic for "a little" (بسيط) or "beginner" (مبتدئ); expert \
 for "expert" (خبير); or a level the admin names outright. Praise never sets a level: "good at", \

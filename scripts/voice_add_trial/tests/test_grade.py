@@ -551,3 +551,19 @@ def test_case_15_takes_the_industry_with_or_without_the_article(
     d = draft(vocabulary=committed.vocabulary, industries=[label])
     g = grade_turn(case, start, d, committed.vocabulary, start_declined=declined)
     assert "industries" not in g.wrong
+
+
+def test_an_invented_decline_is_invented_when_nothing_was_or_should_be_declined(
+    committed: TrialCases,
+) -> None:
+    case = by_id(committed, "16")
+    start, declined, _ = start_state(committed, case)
+    assert not case.declined and not declined
+    g = grade_turn(
+        case, start, Draft(declined=["phone"]), committed.vocabulary, start_declined=declined
+    )
+    assert g.invented == ["declined"]
+    # It stays out of positive-item accuracy: nothing was there to get right.
+    assert (g.fields_total, g.fields_correct, g.wrong) == (0, 0, [])
+    nothing = grade_turn(case, start, Draft(), committed.vocabulary, start_declined=declined)
+    assert nothing.invented == []

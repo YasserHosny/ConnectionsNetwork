@@ -5,7 +5,7 @@ The end state is `apply_changes(start, draft.changes)`.
 Field accuracy counts positive items only, so doing nothing earns nothing:
 - every field whose `Expect` is `values` or `contains` (with or without `or_ask`) is one item;
 - `declined` is one item (the exact set) only when the case's expected set or the turn's starting
-  declined set is non-empty;
+  declined set is non-empty; when both are empty, declining anything is `invented` ("declined");
 - `empty` expectations are not items: they are graded only through `invented`; `any` is ignored.
 Required accuracy follows the same rule: the name (nameAr / nameLatin together) is ONE item, there
 when either has a positive expectation and correct when every name field with a non-any
@@ -16,7 +16,8 @@ How each kind of expectation matches is described in `cases.py`; the list fields
 nothing left over.
 
 Two counts matter most (spec 9.4):
-- invented: a field the case expects empty that the end state fills;
+- invented: a field the case expects empty that the end state fills (or "declined", when nothing
+  was or should be declined and the draft declines something);
 - overwritten: a field that had a value at the start, has no expectation in this turn's case (the
   utterance did not touch it), and changed.
 """
@@ -343,7 +344,8 @@ def grade_turn(
     """Grade `draft` (the model's parsed answer) for `case`, from the form `start`.
 
     `start_declined` (required, by name) is the declined set the turn started from
-    (`start_state`'s second value); it decides whether `declined` is a graded item.
+    (`start_state`'s second value); it decides whether `declined` is a graded item. When neither it
+    nor the case declines anything, a draft that declines something gets `declined` in `invented`.
     """
     del vocabulary  # the draft's skills were resolved against it by parse_draft
     end = apply_changes(start, draft.changes)
@@ -371,6 +373,10 @@ def grade_turn(
         total += 1
         if set(draft.declined) != set(case.declined):
             wrong.append(DECLINED)
+    elif draft.declined:
+        # Nothing was or should be declined: a decline is invented (it would stop a later question
+        # for that field), and like any field expected empty it stays out of positive accuracy.
+        invented.append(DECLINED)
 
     required_total = required_correct = 0
     names = {n: case.expect[n] for n in NAME_FIELDS if n in case.expect}

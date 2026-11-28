@@ -525,3 +525,13 @@ def test_report_shows_truncations_and_the_most_output_tokens_per_setting(tmp_pat
     text = write(doc, tmp_path).read_text(encoding="utf-8")
     assert "Max output tokens" in text and "Truncated" in text
     assert "| 2400 |" in text
+
+
+def test_the_readme_quotes_the_report_and_names_the_next_steps() -> None:
+    readme = (Path(__file__).parents[1] / "README.md").read_text(encoding="utf-8")
+    reason = pick(summarise(uncovered_doc(with_items=list(CASE_IDS)))).reason
+    quoted = "cases have no browser transcript — re-record them, or try server speech"
+    assert quoted in reason and quoted in readme
+    assert "try server speech" in readme and "--speech openai --matrix haiku --out" in readme
+    assert "Cases 6, 12 and 13" in readme and "provider_unavailable" in readme
+    assert "scripts.voice_add_trial.regrade" in readme and "Max output tokens" in readme

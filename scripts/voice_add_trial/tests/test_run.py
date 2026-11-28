@@ -1,0 +1,541 @@
+"""The gateway client and the trial runner, against a fake gateway (httpx.MockTransport).
+
+No test opens a socket: every request goes to `FakeGateway.handler`, and time is a `FakeClock`.
+"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+import re
+import socket
+from collections.abc import Callable
+from decimal import Decimal
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+import yaml
+from connections_api.modules.assistant.contract import Draft
+from connections_api.modules.assistant.fields import FormState
+from connections_api.modules.assistant.prompt import OUTPUT_SCHEMA, SYSTEM_PROMPT, Vocabulary
+
+from scripts.voice_add_trial import run as run_module
+from scripts.voice_add_trial.cases import CASES_PATH, TurnCase, load_cases, start_state
+from scripts.voice_add_trial.gateway import BudgetExhausted, CallResult, GatewayClient
+from scripts.voice_add_trial.grade import TurnGrade, cer
+from scripts.voice_add_trial.run import PRICES, call_worst_case, main, round_up_cents
+
+TRIAL_KEY = "ag-trial-test-key-5c3e1f0d9b"
+GATEWAY = "http://127.0.0.1:8100"
+GOOD_OUTPUT = {"changes": {}, "reply": "تمام.", "declined": []}
+SPEECH_TEXT = "ضيف كريم سمير"
+AUDIO = b"fake webm bytes"
+CASES = load_cases(CASES_PATH)
+SAY = {c.id: c.say for c in CASES.cases}
+BUDGET = {"used_usd": 0.1, "cap_usd": 5.0, "warning": False}
+
+
+def envelope(status: int, code: str) -> httpx.Response:
+    body = {"code": code, "message": "x", "details": None, "trace_id": "t"}
+    return httpx.Response(status, json=body)
+
+
+class FakeClock:
+    def __init__(self) -> None:
+        self.now = 1000.0
+        self.sleeps: list[float] = []
+
+    def __call__(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.sleeps.append(seconds)
+        self.now += seconds
+
+
+class FakeGateway:
+    """Canned answers per endpoint; records every request and every LLM request body."""
+
+    def __init__(self) -> None:
+        self.requests: list[httpx.Request] = []
+        self.llm_bodies: list[dict[str, Any]] = []
+        self.speech_requests: list[httpx.Request] = []
+        self.budget_after: int | None = None  # LLM calls answered before budget_exhausted
+        self.rate_limited = 0  # 429 rate_limited answers to give before the next real one
+        self.llm_error: tuple[int, str] | None = None
+        self.crash_after: int | None = None  # LLM calls answered before the handler raises
+        self.unreachable = False
+
+    def handler(self, request: httpx.Request) -> httpx.Response:
+        request.read()
+        self.requests.append(request)
+        if self.unreachable:
+            raise httpx.ConnectError("connection refused", request=request)
+        if self.rate_limited:
+            self.rate_limited -= 1
+            return envelope(429, "rate_limited")
+        path = request.url.path
+        if path == "/v1/llm/messages":
+            return self._llm(json.loads(request.content))
+        if path == "/v1/speech/transcribe":
+            self.speech_requests.append(request)
+            provider = re.search(rb'name="provider"\r\n\r\n(\w+)', request.content)
+            assert provider is not None
+            return httpx.Response(
+                200,
+                json={
+                    "text": SPEECH_TEXT,
+                    "duration_seconds": 3.5,
+                    "provider": provider.group(1).decode(),
+                    "cost_usd": 0.00035,
+                    "budget": BUDGET,
+                },
+            )
+        if path == "/v1/usage":
+            return httpx.Response(
+                200, json={"period": request.url.params["period"], "settled_usd": 0.42}
+            )
+        return envelope(404, "not_found")
+
+    def _llm(self, body: dict[str, Any]) -> httpx.Response:
+        if self.crash_after is not None and len(self.llm_bodies) >= self.crash_after:
+            raise RuntimeError("the fake gateway crashed")
+        if self.budget_after is not None and len(self.llm_bodies) >= self.budget_after:
+            return envelope(429, "budget_exhausted")
+        self.llm_bodies.append(body)
+        if self.llm_error is not None:
+            return envelope(*self.llm_error)
+        return httpx.Response(
+            200,
+            json={
+                "output": GOOD_OUTPUT,
+                "model": body["model"],
+                "usage": {
+                    "input_tokens": 10,
+                    "output_tokens": 5,
+                    "cache_read_input_tokens": 0,
+                    "cache_creation_input_tokens": 0,
+                },
+                "cost_usd": 0.001,
+                "budget": BUDGET,
+            },
+        )
+
+    @property
+    def transport(self) -> httpx.MockTransport:
+        return httpx.MockTransport(self.handler)
+
+
+@pytest.fixture(autouse=True)
+def no_sockets(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fail any test that tries to reach a real host."""
+
+    def refuse(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError("a test tried to open a real socket")
+
+    monkeypatch.setattr(socket.socket, "connect", refuse)
+    monkeypatch.setattr(socket, "create_connection", refuse)
+
+
+@pytest.fixture
+def fake() -> FakeGateway:
+    return FakeGateway()
+
+
+@pytest.fixture
+def clock() -> FakeClock:
+    return FakeClock()
+
+
+def make_bundle(
+    tmp_path: Path,
+    *,
+    without_transcript_for: tuple[str, ...] = (),
+    audio_for: tuple[str, ...] = (),
+) -> Path:
+    """A bundle with a transcript (the case's `say` plus a typo) for every case but the given."""
+    items = []
+    for c in CASES.cases:
+        audio = None
+        if c.id in audio_for:
+            audio = {"mime": "audio/webm", "data_b64": base64.b64encode(AUDIO).decode()}
+        transcript = None if c.id in without_transcript_for else c.say + " يعني"
+        items.append({"id": c.id, "transcript": transcript, "audio": audio})
+    path = tmp_path / "bundle.json"
+    path.write_text(json.dumps({"version": 1, "cases": items}), encoding="utf-8")
+    return path
+
+
+Runner = Callable[..., tuple[int, dict[str, Any] | None]]
+
+
+@pytest.fixture
+def run(fake: FakeGateway, clock: FakeClock, tmp_path: Path) -> Runner:
+    """Run the CLI against the fake; return the exit code and results.json (None if absent)."""
+
+    def go(
+        *args: str, environ: dict[str, str] | None = None, cases_path: Path = CASES_PATH
+    ) -> tuple[int, dict[str, Any] | None]:
+        argv = ["--out", str(tmp_path), "--matrix", "haiku", *args]
+        code = main(
+            argv,
+            transport=fake.transport,
+            clock=clock,
+            sleep=clock.sleep,
+            environ={"AG_TRIAL_KEY": TRIAL_KEY} if environ is None else environ,
+            cases_path=cases_path,
+        )
+        results = tmp_path / "results.json"
+        return code, json.loads(results.read_text(encoding="utf-8")) if results.exists() else None
+
+    return go
+
+
+# --- planning without --yes -----------------------------------------------------------------------
+
+
+def test_without_yes_prints_plan_and_makes_no_calls(
+    capsys: pytest.CaptureFixture[str], fake: FakeGateway, run: Runner, tmp_path: Path
+) -> None:
+    bundle = make_bundle(tmp_path, without_transcript_for=("7",), audio_for=("1", "2"))
+    code, results = run(
+        "--bundle", str(bundle), "--matrix", "haiku,sonnet-low", "--speech", "openai"
+    )
+    out = capsys.readouterr().out
+    assert code == 0 and results is None
+    assert fake.requests == [] and "worst case" in out
+    assert "66 extraction calls" in out  # 2 settings x (17 written + 16 browser)
+    assert "2 speech calls" in out and "placeholder price" in out
+
+
+def test_the_plan_needs_no_key(capsys: pytest.CaptureFixture[str], run: Runner) -> None:
+    code, _ = run(environ={})
+    assert code == 0 and "worst case" in capsys.readouterr().out
+
+
+def test_worst_case_per_call() -> None:
+    # (904 + 4096) tokens x the cache-write price $1.25/M + 2000 x $5/M
+    assert call_worst_case(PRICES["claude-haiku-4-5"], 904) == Decimal("0.01625")
+    assert round_up_cents(Decimal("0.0101")) == Decimal("0.02")
+    assert round_up_cents(Decimal("0.02")) == Decimal("0.02")
+
+
+def test_the_matrix_names(run: Runner, fake: FakeGateway) -> None:
+    run("--yes", "--matrix", "haiku,sonnet-low,sonnet-medium,opus-low")
+    settings = {(b["model"], b.get("effort")) for b in fake.llm_bodies}
+    assert settings == {
+        ("claude-haiku-4-5", None),
+        ("claude-sonnet-5-5", "low"),
+        ("claude-sonnet-5-5", "medium"),
+        ("claude-opus-5-5", "low"),
+    }
+    assert all("effort" not in b for b in fake.llm_bodies if b["model"] == "claude-haiku-4-5")
+
+
+def test_an_unknown_matrix_name_is_an_argument_error(run: Runner) -> None:
+    with pytest.raises(SystemExit) as exited:
+        run("--matrix", "haiku,gpt-5")
+    assert exited.value.code == 2
+
+
+def test_a_missing_key_exits_2(capsys: pytest.CaptureFixture[str], run: Runner) -> None:
+    code, results = run("--yes", environ={})
+    assert code == 2 and results is None and "AG_TRIAL_KEY" in capsys.readouterr().err
+
+
+# --- a run ----------------------------------------------------------------------------------------
+
+
+def test_run_sends_the_shared_prompt_contract(run: Runner, fake: FakeGateway) -> None:
+    run("--yes")
+    body = fake.llm_bodies[0]
+    assert body["system"] == SYSTEM_PROMPT and body["output_schema"] == OUTPUT_SCHEMA
+    assert body["use_case"] == "eval" and body["end_user_id"] == "trial"
+    assert body["model"] == "claude-haiku-4-5"
+    assert all(r.headers["Authorization"] == f"Bearer {TRIAL_KEY}" for r in fake.requests)
+
+
+def test_each_source_sends_its_own_text(run: Runner, fake: FakeGateway, tmp_path: Path) -> None:
+    _, results = run("--yes", "--bundle", str(make_bundle(tmp_path)))
+    assert results is not None
+    sent = [b["messages"][-1]["content"] for b in fake.llm_bodies]
+    rows = results["extraction"]
+    assert len(rows) == len(sent) == 2 * len(CASES.cases)
+    for row, text in zip(rows, sent, strict=True):
+        expected = SAY[row["case_id"]] + (" يعني" if row["source"] == "browser" else "")
+        assert text == expected
+
+
+def test_missing_transcript_grades_written_only(run: Runner, tmp_path: Path) -> None:
+    bundle = make_bundle(tmp_path, without_transcript_for=("7",))
+    _, r = run("--yes", "--bundle", str(bundle))
+    assert r is not None and "7" in r["missing_transcripts"]
+    assert {e["source"] for e in r["extraction"] if e["case_id"] == "7"} == {"written"}
+    assert {e["source"] for e in r["extraction"] if e["case_id"] == "8"} == {"written", "browser"}
+
+
+def test_without_a_bundle_only_written_runs(run: Runner) -> None:
+    _, r = run("--yes")
+    assert r is not None and r["sources"] == ["written"]
+    assert len(r["extraction"]) == len(CASES.cases)
+    assert sorted(r["missing_transcripts"]) == sorted(SAY)
+
+
+def test_budget_exhausted_stops_and_writes_incomplete_report(
+    run: Runner, fake: FakeGateway, tmp_path: Path
+) -> None:
+    fake.budget_after = 3
+    code, r = run("--yes")
+    assert r is not None and r["incomplete"] and len(r["extraction"]) == 3
+    assert (tmp_path / "report.md").exists()
+    assert code == 1
+
+
+def test_a_complete_run_is_not_incomplete_and_has_a_report(run: Runner, tmp_path: Path) -> None:
+    code, r = run("--yes")
+    assert code == 0 and r is not None and r["incomplete"] is False
+    assert (tmp_path / "report.md").exists()
+
+
+def test_rows_hold_the_grade_as_a_dict_and_costs_as_strings(run: Runner) -> None:
+    _, r = run("--yes")
+    assert r is not None
+    row = r["extraction"][0]
+    assert row["model"] == "claude-haiku-4-5" and row["effort"] is None
+    assert row["cost_usd"] == "0.001" and row["error"] is None
+    assert row["grade"]["case_id"] == row["case_id"]
+    assert {"fields_total", "invented", "overwritten", "reply_ok"} <= set(row["grade"])
+
+
+def test_a_call_error_is_recorded_and_graded_nothing(run: Runner, fake: FakeGateway) -> None:
+    fake.llm_error = (502, "provider_bad_output")
+    code, r = run("--yes")
+    assert code == 0 and r is not None
+    assert all(e["error"] == "provider_bad_output" and e["grade"] is None for e in r["extraction"])
+    assert all(e["cost_usd"] == "0" for e in r["extraction"])
+
+
+def test_a_crash_mid_run_keeps_the_rows_before_it(
+    run: Runner, fake: FakeGateway, tmp_path: Path
+) -> None:
+    fake.crash_after = 2
+    with pytest.raises(RuntimeError):
+        run("--yes")
+    r = json.loads((tmp_path / "results.json").read_text(encoding="utf-8"))
+    assert len(r["extraction"]) == 2
+    assert not list(tmp_path.glob("*.tmp"))
+
+
+def test_results_carry_the_prompt_hash(run: Runner) -> None:
+    _, r = run("--yes")
+    expected = hashlib.sha256(
+        (SYSTEM_PROMPT + json.dumps(OUTPUT_SCHEMA, sort_keys=True)).encode("utf-8")
+    ).hexdigest()
+    assert r is not None and r["prompt_sha256"] == expected
+
+
+def test_results_carry_the_month_usage(run: Runner, fake: FakeGateway) -> None:
+    _, r = run("--yes")
+    assert r is not None and r["usage"]["settled_usd"] == 0.42
+    usage = [q for q in fake.requests if q.url.path == "/v1/usage"]
+    assert len(usage) == 1 and re.fullmatch(r"\d{4}-\d{2}", usage[0].url.params["period"])
+
+
+def test_key_never_printed(
+    capsys: pytest.CaptureFixture[str], run: Runner, fake: FakeGateway, tmp_path: Path
+) -> None:
+    run()
+    run("--yes", "--bundle", str(make_bundle(tmp_path, audio_for=("1",))), "--speech", "openai")
+    fake.unreachable = True
+    run("--yes")
+    captured = capsys.readouterr()
+    assert TRIAL_KEY not in captured.out + captured.err
+    assert TRIAL_KEY not in (tmp_path / "results.json").read_text(encoding="utf-8")
+    assert TRIAL_KEY not in (tmp_path / "report.md").read_text(encoding="utf-8")
+    for request in fake.requests:
+        assert TRIAL_KEY.encode() not in request.content and TRIAL_KEY not in str(request.url)
+
+
+def test_an_unreachable_gateway_exits_2_naming_the_url(
+    capsys: pytest.CaptureFixture[str], run: Runner, fake: FakeGateway
+) -> None:
+    fake.unreachable = True
+    code, results = run("--yes", "--gateway", GATEWAY)
+    err = capsys.readouterr().err
+    assert code == 2 and GATEWAY in err and results is None
+    assert len(fake.requests) == 1
+
+
+def test_a_refused_key_exits_2(
+    capsys: pytest.CaptureFixture[str], run: Runner, fake: FakeGateway
+) -> None:
+    fake.llm_error = (401, "auth.unauthenticated")
+    code, _ = run("--yes")
+    assert code == 2 and "AG_TRIAL_KEY" in capsys.readouterr().err
+    assert len(fake.llm_bodies) == 1
+
+
+def test_speech_runs_first_through_every_provider(
+    run: Runner, fake: FakeGateway, tmp_path: Path
+) -> None:
+    bundle = make_bundle(tmp_path, without_transcript_for=("3",), audio_for=("1", "2"))
+    _, r = run("--yes", "--bundle", str(bundle), "--speech", "openai,elevenlabs")
+    assert r is not None
+    assert [q.url.path for q in fake.requests[:4]] == ["/v1/speech/transcribe"] * 4
+    rows = {(s["case_id"], s["provider"]): s for s in r["speech"]}
+    assert set(rows) == {(c, p) for c in ("1", "2") for p in ("openai", "elevenlabs")}
+    one = rows[("1", "openai")]
+    assert one["cer"] == cer(SAY["1"], SPEECH_TEXT) and one["error"] is None
+    assert one["cost_usd"] == "0.00035" and one["seconds"] == 3.5
+    form = fake.speech_requests[0].content
+    assert b'name="use_case"\r\n\r\neval' in form and b'name="end_user_id"\r\n\r\ntrial' in form
+    assert b'name="language"\r\n\r\nar' in form and AUDIO in form
+    browser = {b["case_id"]: b["cer"] for b in r["browser_speech"]}
+    assert set(browser) == set(SAY) - {"3"}
+    assert browser["1"] == cer(SAY["1"], SAY["1"] + " يعني")
+
+
+def test_start_declined_comes_from_start_state(
+    run: Runner, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    empty = {name: "empty" for name in ("strength", "profession")}
+    cases = [
+        {"id": "a", "say": "ضيف كريم ومعرفش شغلته", "expect": {"nameAr": ["كريم"], **empty}}
+        | {"declined": ["profession"]},
+        {
+            "id": "b",
+            "say": "علاقتنا قوية",
+            "start_from": "a",
+            "history_reply": "تمام.",
+            "expect": {"strength": ["strong"]},
+        },
+    ]
+    path = tmp_path / "cases.yaml"
+    vocabulary = {"skills": [], "industries": []}
+    path.write_text(yaml.safe_dump({"vocabulary": vocabulary, "cases": cases}), encoding="utf-8")
+    loaded = load_cases(path)
+
+    seen: dict[str, list[str]] = {}
+    real = run_module.grade_turn
+
+    def spy(
+        case: TurnCase, start: FormState, draft: Draft, vocabulary: Vocabulary, **kwargs: list[str]
+    ) -> TurnGrade:
+        seen[case.id] = list(kwargs["start_declined"])
+        return real(case, start, draft, vocabulary, **kwargs)
+
+    monkeypatch.setattr(run_module, "grade_turn", spy)
+    run("--yes", cases_path=path)
+    assert seen == {c.id: start_state(loaded, c)[1] for c in loaded.cases}
+    assert seen["b"] == ["profession"]
+
+
+# --- the client -----------------------------------------------------------------------------------
+
+
+def client(fake: FakeGateway, clock: FakeClock) -> GatewayClient:
+    return GatewayClient(GATEWAY, TRIAL_KEY, fake.transport, clock=clock, sleep=clock.sleep)
+
+
+def complete(c: GatewayClient) -> CallResult:
+    return c.complete(
+        model="claude-haiku-4-5",
+        effort=None,
+        system="s",
+        context="{}",
+        messages=[{"role": "user", "content": "hi"}],
+        schema=OUTPUT_SCHEMA,
+    )
+
+
+def test_the_51st_call_within_a_minute_waits(fake: FakeGateway, clock: FakeClock) -> None:
+    c = client(fake, clock)
+    for _ in range(50):
+        complete(c)
+    assert clock.sleeps == []
+    c.transcribe(audio=AUDIO, mime="audio/webm", provider="openai")  # another endpoint's budget
+    assert clock.sleeps == []
+    complete(c)
+    assert clock.sleeps == [60.0]
+
+
+def test_calls_spread_over_a_minute_never_wait(fake: FakeGateway, clock: FakeClock) -> None:
+    c = client(fake, clock)
+    for _ in range(120):
+        complete(c)
+        clock.now += 1.3  # 46 a minute
+    assert clock.sleeps == []
+
+
+def test_rate_limited_is_retried_once_after_a_minute(fake: FakeGateway, clock: FakeClock) -> None:
+    fake.rate_limited = 1
+    result = complete(client(fake, clock))
+    assert result.error is None and result.output == GOOD_OUTPUT
+    assert clock.sleeps == [60.0] and len(fake.requests) == 2
+
+
+def test_rate_limited_twice_is_an_error(fake: FakeGateway, clock: FakeClock) -> None:
+    fake.rate_limited = 2
+    result = complete(client(fake, clock))
+    assert result.error == "rate_limited" and result.output is None
+    assert result.cost_usd == Decimal(0)
+    assert clock.sleeps == [60.0] and len(fake.requests) == 2
+
+
+def test_budget_exhausted_raises(fake: FakeGateway, clock: FakeClock) -> None:
+    fake.budget_after = 0
+    with pytest.raises(BudgetExhausted):
+        complete(client(fake, clock))
+
+
+@pytest.mark.parametrize(
+    ("response", "code"),
+    [
+        (envelope(502, "provider_unavailable"), "provider_unavailable"),
+        (envelope(422, "model_not_allowed"), "model_not_allowed"),
+        (httpx.Response(500, text="oops"), "http_500"),
+        (httpx.Response(200, text="not json"), "bad_response"),
+        (httpx.Response(200, json={"output": {}}), "bad_response"),
+    ],
+)
+def test_other_failures_come_back_as_codes(
+    clock: FakeClock, response: httpx.Response, code: str
+) -> None:
+    transport = httpx.MockTransport(lambda _request: response)
+    c = GatewayClient(GATEWAY, TRIAL_KEY, transport, clock=clock, sleep=clock.sleep)
+    assert complete(c).error == code
+    assert c.transcribe(audio=AUDIO, mime="audio/webm", provider="openai").error == code
+
+
+def test_transport_errors_are_unreachable(fake: FakeGateway, clock: FakeClock) -> None:
+    fake.unreachable = True
+    c = client(fake, clock)
+    assert complete(c).error == "unreachable"
+    assert c.transcribe(audio=AUDIO, mime="audio/webm", provider="openai").error == "unreachable"
+
+
+def test_a_slow_answer_is_a_timeout(clock: FakeClock) -> None:
+    def slow(request: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout("slow", request=request)
+
+    c = GatewayClient(GATEWAY, TRIAL_KEY, httpx.MockTransport(slow), clock=clock, sleep=clock.sleep)
+    assert complete(c).error == "timeout"
+
+
+def test_the_client_times_out_after_90_seconds(fake: FakeGateway, clock: FakeClock) -> None:
+    assert client(fake, clock).timeout == 90.0
+
+
+def test_latency_is_measured_with_the_clock(clock: FakeClock) -> None:
+    def handler(_request: httpx.Request) -> httpx.Response:
+        clock.now += 2.5
+        return httpx.Response(200, json={"output": GOOD_OUTPUT, "cost_usd": 0.002})
+
+    c = GatewayClient(
+        GATEWAY, TRIAL_KEY, httpx.MockTransport(handler), clock=clock, sleep=clock.sleep
+    )
+    result = complete(c)
+    assert result.latency_s == 2.5 and result.cost_usd == Decimal("0.002")

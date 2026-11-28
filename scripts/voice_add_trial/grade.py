@@ -338,12 +338,13 @@ def grade_turn(
     start: FormState,
     draft: Draft,
     vocabulary: Vocabulary,
-    start_declined: Collection[str] = (),
+    *,
+    start_declined: Collection[str],
 ) -> TurnGrade:
     """Grade `draft` (the model's parsed answer) for `case`, from the form `start`.
 
-    `start_declined` is the declined set the turn started from (`start_state`'s second value); it
-    decides whether `declined` is a graded item.
+    `start_declined` (required, by name) is the declined set the turn started from
+    (`start_state`'s second value); it decides whether `declined` is a graded item.
     """
     del vocabulary  # the draft's skills were resolved against it by parse_draft
     end = apply_changes(start, draft.changes)

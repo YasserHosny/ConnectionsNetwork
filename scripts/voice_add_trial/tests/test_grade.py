@@ -397,11 +397,39 @@ def test_repeated_available_for_values_count_once() -> None:
         ("نمرته كام؟", {"phone"}),
         ("Is your connection strong, normal or weak?", {"strength"}),
         ("سجلت رقمه. بيشتغل إيه؟", {"profession"}),  # only the question counts
-        ("What's the best way to contact him?", {"phone"}),
+        # "تعرف" (do you know) and "contact" ask for nothing by themselves.
+        ("تعرف رقمه؟", {"phone"}),
+        ("تعرف هو بيشتغل إيه؟", {"profession"}),
+        ("What's the best way to contact him?", set()),
+        # "قريب" and "close" count at the start of a word only.
+        ("هو قريب منك قد إيه؟", {"strength"}),
+        ("قريبين من بعض؟", {"strength"}),
+        ("عنده خبرة تقريبا كام سنة؟", {"skills"}),
+        ("Are you close?", {"strength"}),
+        ("How close are you two?", {"strength"}),
+        ("Can you disclose his number?", {"phone"}),
     ],
 )
 def test_asks_finds_the_tier_names_a_reply_asks_for(reply: str, asked: set[str]) -> None:
     assert {name for name in ASK_KEYWORDS if asks(reply, name)} == asked
+
+
+@pytest.mark.parametrize(
+    ("reply", "correct"),
+    [
+        ("تعرف رقمه؟", False),  # asks for the phone, not the strength
+        ("تعرف هو بيشتغل إيه؟", False),
+        ("هو قريب منك قد إيه؟", True),
+        ("علاقتك بيه إيه: قوية ولا عادية ولا ضعيفة؟", True),
+    ],
+)
+def test_case_14_strength_or_ask_needs_a_real_strength_question(
+    committed: TrialCases, reply: str, correct: bool
+) -> None:
+    case = by_id(committed, "14")
+    start, declined, _ = start_state(committed, case)
+    g = grade_turn(case, start, draft(reply=reply), V, start_declined=declined)
+    assert ("strength" not in g.wrong) is correct
 
 
 def test_reply_not_asks() -> None:
@@ -512,3 +540,14 @@ def test_doing_nothing_scores_nothing_on_the_committed_cases(committed: TrialCas
     # 47 positive field items (46 values/contains + case 4's declined); 15 required items
     # (the name in 10 cases, strength in 5).
     assert totals == {"fields": 47, "required": 15}
+
+
+@pytest.mark.parametrize("label", ["ملابس", "الملابس"])
+def test_case_15_takes_the_industry_with_or_without_the_article(
+    committed: TrialCases, label: str
+) -> None:
+    case = by_id(committed, "15")
+    start, declined, _ = start_state(committed, case)
+    d = draft(vocabulary=committed.vocabulary, industries=[label])
+    g = grade_turn(case, start, d, committed.vocabulary, start_declined=declined)
+    assert "industries" not in g.wrong

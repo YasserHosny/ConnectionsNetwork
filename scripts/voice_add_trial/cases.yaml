@@ -422,7 +422,7 @@ cases:
       country: empty
       adminNotes: empty
       skills: empty
-      industries: [[ملابس]]  # as said; no "الملابس" or "صناعة الملابس"
+      industries: [[ملابس, الملابس]]  # as said, with or without the article; no "صناعة الملابس"
       socialLinks: empty
       contacts: empty
     declined: []

@@ -63,6 +63,8 @@ assert set(ContactKind) == {ContactKind.phone, ContactKind.whatsapp, ContactKind
 # so a confirmation ("سجلت إن علاقتكم قوية.") is not an ask. Matched as substrings of the
 # normalised question, padded with a space at each end, so a keyword with a leading space (" work")
 # only matches at the start of a word ("network" does not ask for a job).
+# A word that asks for nothing by itself stays out: "تعرف" ("do you know": "تعرف رقمه؟" asks for
+# the phone) and "contact" (a way to reach them, or how they met).
 _RAW_ASK_KEYWORDS: dict[str, tuple[str, ...]] = {
     "name": ("اسم", "اسمه", "اسمها", "name"),
     "strength": (
@@ -71,15 +73,13 @@ _RAW_ASK_KEYWORDS: dict[str, tuple[str, ...]] = {
         "قوية",
         "ضعيفة",
         "معرفة",
-        "تعرف",  # تعرفه / بتعرفها
-        "قريب",
+        " قريب",  # قريب / قريبة / قريبين, not تقريبا
         "strength",
         "relationship",
         "strong",
         "weak",
-        "close",
+        " close",  # not "disclose"
         "how well",
-        "how close",
     ),
     "profession": (
         "بيشتغل",
@@ -119,7 +119,6 @@ _RAW_ASK_KEYWORDS: dict[str, tuple[str, ...]] = {
         "phone",
         "number",
         "whatsapp",
-        "contact",
     ),
 }
 assert set(_RAW_ASK_KEYWORDS) == set(ASKABLE), "every askable tier name needs keywords"

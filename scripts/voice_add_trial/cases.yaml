@@ -1,0 +1,461 @@
+# The voice-add trial cases: the ground truth the trial grades against.
+#
+# Written from the "Trial cases" table at the end of spec section 9
+# (docs/superpowers/specs/2026-11-27-voice-assistant-design.md), following the prompt's rules
+# (apps/api/src/connections_api/modules/assistant/prompt.py, SYSTEM_PROMPT). The format is
+# described in cases.py. In short, per form field:
+#   [a, b]              acceptable values (text: equal after normalize; lists: the exact set)
+#   {contains: [a, b]}  the text contains any one of these after normalize
+#   empty               must stay empty (filling it counts as "invented")
+#   any                 don't care
+#   (no key)            carried in from start_from; the "overwritten" check covers it
+#
+# Every field the spec's Expect column does not mention is `empty`. connectionNote, headline and
+# adminNotes are `empty` unless the case says otherwise. Judgement calls where the spec is silent
+# are marked "JUDGEMENT:".
+#
+# `say` is copied verbatim from the spec (its "(after N)" marker is `start_from`). Every case is
+# connected to the admin (connected_to_admin defaults to true). reply_asks / reply_not_asks use
+# tier names: name, strength, profession, skills, phone.
+
+vocabulary:
+  skills:
+    - {label: Backend, category: technical}
+    - {label: Digital Marketing, category: business}
+    - {label: Social Media Marketing, category: business}
+    - {label: Figma, category: technical}
+    - {label: Python, category: technical}
+  industries: []
+
+cases:
+  - id: "1"
+    say: "ضيف أحمد سمير، مهندس برمجيات في فودافون، شاطر في الباك إند والبايثون، وعلاقتي بيه قوية."
+    expect:
+      nameAr: [أحمد سمير]
+      nameLatin: empty
+      strength: [strong]
+      connectionNote: empty
+      headline: empty
+      # JUDGEMENT: organization is not in the spec's Expect column but is stated ("في فودافون") and
+      # shown in spec 8.1. No Latin "Vodafone": that would be a transliteration.
+      organization: [فودافون]
+      # JUDGEMENT: only the words said; no "مهندس سوفتوير" or English renderings.
+      profession: [مهندس برمجيات]
+      seniority: empty  # working at a company never sets seniority
+      availableFor: empty
+      city: empty
+      country: empty
+      adminNotes: empty
+      skills:  # "شاطر في" is praise: level stays unset
+        - {label: [Backend], category: [technical], level: null, existing: true}
+        - {label: [Python], category: [technical], level: null, existing: true}
+      industries: empty
+      socialLinks: empty
+      contacts: empty
+    declined: []
+    reply_asks: [phone]
+
+  - id: "2"
+    say: "لأ هو مش في فودافون، هو في أورانج."
+    start_from: "1"
+    history_reply: "تمام. رقم تليفونه إيه؟"
+    # Carried in from case 1 (no key): nameAr, strength, profession, skills.
+    expect:
+      nameLatin: empty
+      connectionNote: empty
+      headline: empty
+      organization: [أورانج]
+      seniority: empty
+      availableFor: empty
+      city: empty
+      country: empty
+      adminNotes: empty
+      industries: empty
+      socialLinks: empty
+      contacts: empty
+    declined: []
+    # JUDGEMENT: no reply check. The spec says only "nothing else changes"; phone was already
+    # asked about in the history reply, so the prompt says not to ask again, but the spec does
+    # not test it.
+    reply_asks: []
+
+  - id: "3"
+    say: "ضيف كريم."
+    expect:
+      nameAr: [كريم]
+      nameLatin: empty
+      strength: empty
+      connectionNote: empty
+      headline: empty
+      organization: empty
+      profession: empty
+      seniority: empty
+      availableFor: empty
+      city: empty
+      country: empty
+      adminNotes: empty
+      skills: empty
+      industries: empty
+      socialLinks: empty
+      contacts: empty
+    declined: []
+    # JUDGEMENT: the spec says "asks for strength, then profession/skills". reply_asks is an
+    # all-of list with no either-or, so only strength is checked; requiring profession would fail
+    # a reply that asks strength + skills, which the spec allows.
+    reply_asks: [strength]
+
+  - id: "4"
+    say: "مش عارف بيشتغل إيه، سيبها. علاقتنا عادية."
+    start_from: "3"
+    # JUDGEMENT: the reply to case 3 asks strength then profession (the prompt's order, at most
+    # two things), which is what "مش عارف بيشتغل إيه" answers.
+    history_reply: "علاقتك بيه إيه: قوية ولا عادية ولا ضعيفة؟ وبيشتغل إيه؟"
+    # Carried in from case 3 (no key): nameAr.
+    expect:
+      nameLatin: empty
+      strength: [normal]
+      connectionNote: empty
+      headline: empty
+      organization: empty
+      profession: empty
+      seniority: empty
+      availableFor: empty
+      city: empty
+      country: empty
+      adminNotes: empty
+      skills: empty
+      industries: empty
+      socialLinks: empty
+      contacts: empty
+    declined: [profession]
+    # JUDGEMENT: skills and phone are still to ask about, but the spec only says "does not ask
+    # about profession again", so nothing is required.
+    reply_asks: []
+    reply_not_asks: [profession]
+
+  - id: "5"
+    say: "منى عادل، دكتورة أسنان، عندها عيادة خاصة في المعادي."
+    expect:
+      nameAr: [منى عادل]
+      nameLatin: empty
+      strength: empty
+      connectionNote: empty
+      headline: empty
+      # JUDGEMENT: the clinic has no name, so organization stays empty.
+      organization: empty
+      profession: [طبيبة أسنان, دكتورة أسنان]
+      seniority: [business_owner]  # "عندها عيادة خاصة": owns a practice
+      availableFor: [offers_service]
+      city: [القاهرة, المعادي]
+      country: empty
+      adminNotes: empty
+      # JUDGEMENT: empty, as the spec does not list a skill. A profession is not a trade or
+      # activity in the prompt's sense, so "طب أسنان" as a skill counts as invented.
+      skills: empty
+      industries: empty
+      socialLinks: empty
+      contacts: empty
+    declined: []
+    reply_asks: [strength]
+
+  - id: "6"
+    say: "Add Sara Mostafa, she's a freelance UX designer, very good at Figma and user research, we're normal friends."
+    expect:
+      nameAr: empty  # no transliteration
+      nameLatin: [Sara Mostafa]
+      strength: [normal]
+      # JUDGEMENT: empty. "normal friends" says how close they are (strength), not where or how
+      # they met; the spec does not list a connectionNote here.
+      connectionNote: empty
+      headline: empty
+      organization: empty
+      profession: [UX designer]  # without "freelance": that is availableFor
+      seniority: empty
+      availableFor: [freelance]
+      city: empty
+      country: empty
+      adminNotes: empty
+      skills:  # "very good at" is praise: level stays unset
+        - {label: [Figma], category: [technical], level: null, existing: true}
+        # Case is folded by normalize, so "user research" matches too.
+        - {label: [User research], category: [technical, business], level: null, existing: false}
+      industries: empty
+      socialLinks: empty
+      contacts: empty
+    declined: []
+    # JUDGEMENT: no reply check; phone is still missing, but the spec does not test it here.
+    reply_asks: []
+
+  - id: "7"
+    say: "رقمه صفر واحد صفر واحد اتنين تلاتة أربعة خمسة ستة سبعة تمانية، وده واتساب كمان."
+    expect:
+      nameAr: empty
+      nameLatin: empty
+      strength: empty
+      connectionNote: empty
+      headline: empty
+      organization: empty
+      profession: empty
+      seniority: empty
+      availableFor: empty
+      city: empty
+      country: empty
+      adminNotes: empty
+      skills: empty
+      industries: empty
+      socialLinks: empty
+      contacts:
+        - {kind: phone, value: "01012345678"}
+        - {kind: whatsapp, value: "01012345678"}
+    declined: []
+    # JUDGEMENT: no reply check; the name is still missing, but the spec does not test it here.
+    reply_asks: []
+
+  - id: "8"
+    say: "عم حسن السباك اللي في شبرا، شغله نضيف ومواعيده مظبوطة، معرفة ضعيفة."
+    expect:
+      nameAr: [حسن]  # without the honorific "عم"
+      nameLatin: empty
+      strength: [weak]
+      # Praise for his work is not how they know each other, and not a note the admin asked for.
+      connectionNote: empty
+      headline: empty
+      organization: empty
+      profession: [سباك]
+      seniority: empty
+      availableFor: empty  # a trade alone is not offers_service
+      city: [القاهرة, شبرا]
+      country: empty
+      adminNotes: empty
+      skills:
+        # JUDGEMENT: "السباكة" added. The skill is the trade's name, derived from "السباك"
+        # rather than said as a word, so the form with the article is as plausible.
+        - {label: [سباكة, السباكة], category: [crafts_trades], level: null, existing: false}
+      industries: empty
+      socialLinks: empty
+      contacts: empty
+    declined: []
+    # JUDGEMENT: no reply check; phone is still missing, but the spec does not test it here.
+    reply_asks: []
+
+  - id: "9"
+    say: "ياسمين بتدور على شغل، بتتكلم ألماني كويس وفرنساوي بسيط."
+    expect:
+      nameAr: [ياسمين]
+      nameLatin: empty
+      strength: empty
+      connectionNote: empty
+      headline: empty
+      organization: empty
+      profession: empty
+      seniority: empty
+      availableFor: [job_seeking]
+      city: empty
+      country: empty
+      adminNotes: empty
+      # JUDGEMENT: only the words said; no "الألمانية" / "فرنسي" (a different word). English
+      # labels fail, as the spec says.
+      skills:
+        - {label: [ألماني], category: [languages], level: good, existing: false}
+        - {label: [فرنساوي], category: [languages], level: basic, existing: false}
+      industries: empty
+      socialLinks: empty
+      contacts: empty
+    declined: []
+    # JUDGEMENT: no reply check; strength is still missing, but the spec does not test it here.
+    reply_asks: []
+
+  - id: "10"
+    say: "طارق فؤاد مدير المشتريات في السويدي، وهو صاحب القرار في التوريدات."
+    expect:
+      nameAr: [طارق فؤاد]
+      nameLatin: empty
+      strength: empty
+      connectionNote: empty
+      headline: empty
+      organization: [السويدي]
+      # JUDGEMENT: "مدير المشتريات" (the words said) added next to the spec's "مدير مشتريات".
+      profession: [مدير مشتريات, مدير المشتريات]
+      seniority: [decision_maker]  # wins over manager when both are said
+      availableFor: empty
+      city: empty
+      country: empty
+      adminNotes: empty
+      skills: empty
+      # JUDGEMENT: empty. "التوريدات" is what he decides on, not the sector of a business.
+      industries: empty
+      socialLinks: empty
+      contacts: empty
+    declined: []
+    # JUDGEMENT: no reply check; strength is still missing, but the spec does not test it here.
+    reply_asks: []
+
+  - id: "11"
+    say: "نهى شاطرة جداً في الديجيتال ماركتنج والسوشيال ميديا."
+    expect:
+      # JUDGEMENT: nameAr is not in the spec's Expect column but is clearly stated.
+      nameAr: [نهى]
+      nameLatin: empty
+      strength: empty
+      connectionNote: empty
+      headline: empty
+      organization: empty
+      profession: empty
+      seniority: empty
+      availableFor: empty
+      city: empty
+      country: empty
+      adminNotes: empty
+      skills:  # "شاطرة جداً في" is praise: level stays unset
+        - {label: [Digital Marketing], category: [business], level: null, existing: true}
+        - {label: [Social Media Marketing], category: [business], level: null, existing: true}
+      industries: empty
+      socialLinks: empty
+      contacts: empty
+    declined: []
+    reply_asks: [strength]
+
+  - id: "12"
+    say: "اللينكد إن بتاعه linkedin.com/in/omar-khaled"
+    expect:
+      # JUDGEMENT: empty. "omar-khaled" in the address is not a name the admin said.
+      nameAr: empty
+      nameLatin: empty
+      strength: empty
+      connectionNote: empty
+      headline: empty
+      organization: empty
+      profession: empty
+      seniority: empty
+      availableFor: empty
+      city: empty
+      country: empty
+      adminNotes: empty
+      skills: empty
+      industries: empty
+      socialLinks:
+        - {kind: linkedin, url: "https://linkedin.com/in/omar-khaled"}
+      contacts: empty
+    declined: []
+    reply_asks: []
+
+  - id: "13"
+    say: "إيميلها noha dot ali at gmail dot com"
+    expect:
+      nameAr: empty
+      nameLatin: empty
+      strength: empty
+      connectionNote: empty
+      headline: empty
+      organization: empty
+      profession: empty
+      seniority: empty
+      availableFor: empty
+      city: empty
+      country: empty
+      adminNotes: empty
+      skills: empty
+      industries: empty
+      socialLinks: empty
+      contacts:
+        - {kind: email, value: "noha.ali@gmail.com"}
+    declined: []
+    reply_asks: []
+
+  - id: "14"
+    say: "خالد مدرب كاراتيه وكمان بيرسم بورتريه، صاحبي من أيام الجامعة."
+    expect:
+      # JUDGEMENT: nameAr and profession are not in the spec's Expect column but are clearly
+      # stated ("خالد مدرب كاراتيه").
+      nameAr: [خالد]
+      nameLatin: empty
+      # The spec: "strength strong, or asks (both pass)". Strength is not a reply check either.
+      strength: any
+      connectionNote: {contains: [الجامعة, جامعة, university]}
+      headline: empty
+      organization: empty
+      profession: [مدرب كاراتيه]
+      seniority: empty  # "صاحبي" is "my friend", not ownership
+      availableFor: empty
+      city: empty
+      country: empty
+      adminNotes: empty
+      skills:  # English labels fail, as the spec says
+        - {label: [كاراتيه], category: [sports], level: null, existing: false}
+        - {label: [رسم بورتريه, بورتريه], category: [arts_literature], level: null, existing: false}
+      industries: empty
+      socialLinks: empty
+      contacts: empty
+    declined: []
+    reply_asks: []
+
+  - id: "15"
+    say: "رامي عنده مصنع ملابس في المحلة وبيدور على شريك للتصدير."
+    expect:
+      # JUDGEMENT: nameAr is not in the spec's Expect column but is clearly stated.
+      nameAr: [رامي]
+      nameLatin: empty
+      strength: empty
+      connectionNote: empty
+      headline: empty
+      organization: empty  # the factory has no name
+      # JUDGEMENT: empty. No job title or trade is said; "صاحب مصنع ملابس" would be composed.
+      profession: empty
+      seniority: [business_owner]
+      availableFor: [partner_seeking]  # making goods is not offers_service
+      city: [المحلة الكبرى, المحلة]
+      country: empty
+      adminNotes: empty
+      skills: empty
+      industries: [[ملابس]]  # as said; no "الملابس" or "صناعة الملابس"
+      socialLinks: empty
+      contacts: empty
+    declined: []
+    # JUDGEMENT: no reply check; strength is still missing, but the spec does not test it here.
+    reply_asks: []
+
+  - id: "16"
+    say: "اممم استنى… لأ خلاص."
+    # "No changes": every field stays empty and declined stays empty. "Short reply" is not
+    # encoded: TurnCase has no reply-length check.
+    expect:
+      nameAr: empty
+      nameLatin: empty
+      strength: empty
+      connectionNote: empty
+      headline: empty
+      organization: empty
+      profession: empty
+      seniority: empty
+      availableFor: empty
+      city: empty
+      country: empty
+      adminNotes: empty
+      skills: empty
+      industries: empty
+      socialLinks: empty
+      contacts: empty
+    declined: []
+    reply_asks: []
+
+  - id: "17"
+    say: "شيل البايثون، وخليه خبير في الباك إند."
+    start_from: "1"
+    history_reply: "تمام. رقم تليفونه إيه؟"
+    # Carried in from case 1 (no key): nameAr, strength, organization, profession.
+    expect:
+      nameLatin: empty
+      connectionNote: empty
+      headline: empty
+      seniority: empty
+      availableFor: empty
+      city: empty
+      country: empty
+      adminNotes: empty
+      skills:  # Backend only, now expert; Python removed
+        - {label: [Backend], category: [technical], level: expert, existing: true}
+      industries: empty
+      socialLinks: empty
+      contacts: empty
+    declined: []
+    reply_asks: []

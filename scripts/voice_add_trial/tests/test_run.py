@@ -26,7 +26,14 @@ from scripts.voice_add_trial import run as run_module
 from scripts.voice_add_trial.cases import CASES_PATH, TurnCase, load_cases, start_state
 from scripts.voice_add_trial.gateway import BudgetExhausted, CallResult, GatewayClient
 from scripts.voice_add_trial.grade import TurnGrade, cer
-from scripts.voice_add_trial.run import PRICES, call_worst_case, main, round_up_cents
+from scripts.voice_add_trial.run import (
+    DEFAULT_MATRIX,
+    PRICES,
+    call_expected,
+    call_worst_case,
+    main,
+    round_up_cents,
+)
 
 TRIAL_KEY = "ag-trial-test-key-5c3e1f0d9b"
 GATEWAY = "http://127.0.0.1:8100"
@@ -68,10 +75,13 @@ class FakeGateway:
         self.llm_error: tuple[int, str] | None = None
         self.crash_after: int | None = None  # LLM calls answered before the handler raises
         self.unreachable = False
+        self.unreachable_after: int | None = None  # requests answered before it goes away
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         request.read()
         self.requests.append(request)
+        if self.unreachable_after is not None and len(self.requests) > self.unreachable_after:
+            self.unreachable = True
         if self.unreachable:
             raise httpx.ConnectError("connection refused", request=request)
         if self.rate_limited:
@@ -216,6 +226,38 @@ def test_the_plan_needs_no_key(capsys: pytest.CaptureFixture[str], run: Runner) 
     assert code == 0 and "worst case" in capsys.readouterr().out
 
 
+def money(text: str, label: str) -> Decimal:
+    found = re.search(label + r"[^$]*\$(\d+\.\d\d)", text)
+    assert found is not None, label
+    return Decimal(found.group(1))
+
+
+def test_the_plan_gives_an_expected_cost_below_the_worst_case_and_the_cap_rule(
+    capsys: pytest.CaptureFixture[str], run: Runner, tmp_path: Path
+) -> None:
+    run("--bundle", str(make_bundle(tmp_path)), "--matrix", DEFAULT_MATRIX)
+    out = capsys.readouterr().out
+    worst, expected = money(out, "worst case"), money(out, "Expected")
+    assert "rough estimate" in out
+    assert Decimal(0) < expected < worst
+    assert "enforces the trial cap on every call" in out and "cheapest first" in out
+
+
+def test_expected_per_call() -> None:
+    haiku = PRICES["claude-haiku-4-5"]
+    # 1000 system bytes at $1.25/M (first) or $0.10/M (later) + 2000 at $1/M + 300 x $5/M
+    assert call_expected(haiku, 1000, 2000, first=True) == Decimal("0.00475")
+    assert call_expected(haiku, 1000, 2000, first=False) == Decimal("0.0036")
+
+
+def test_settings_run_cheapest_first(run: Runner, fake: FakeGateway) -> None:
+    _, r = run("--yes", "--matrix", "opus-low,sonnet-medium,haiku,sonnet-low")
+    assert r is not None
+    assert [m["name"] for m in r["matrix"]] == ["haiku", "sonnet-low", "sonnet-medium", "opus-low"]
+    assert fake.llm_bodies[0]["model"] == "claude-haiku-4-5"
+    assert fake.llm_bodies[-1]["model"] == "claude-opus-5-5"
+
+
 def test_worst_case_per_call() -> None:
     # (904 + 4096) tokens x the cache-write price $1.25/M + 2000 x $5/M
     assert call_worst_case(PRICES["claude-haiku-4-5"], 904) == Decimal("0.01625")
@@ -310,6 +352,89 @@ def test_rows_hold_the_grade_as_a_dict_and_costs_as_strings(run: Runner) -> None
     assert {"fields_total", "invented", "overwritten", "reply_ok"} <= set(row["grade"])
 
 
+@pytest.mark.parametrize(
+    ("status", "code", "tags"),
+    [
+        (502, "provider_bad_output", {"failure": "model", "billed": "unknown"}),
+        (502, "provider_refused", {"failure": "model", "billed": "unknown"}),
+        (502, "provider_unavailable", {"failure": "infra"}),
+        (422, "model_not_allowed", {"failure": "infra"}),
+    ],
+)
+def test_error_rows_say_whether_the_model_or_the_infrastructure_failed(
+    run: Runner, fake: FakeGateway, status: int, code: str, tags: dict[str, str]
+) -> None:
+    fake.llm_error = (status, code)
+    _, r = run("--yes")
+    assert r is not None
+    for row in r["extraction"]:
+        assert {k: row[k] for k in ("failure", "billed") if k in row} == tags
+        assert row["cost_usd"] == "0" and row["grade"] is None
+
+
+def test_good_rows_have_no_failure(run: Runner) -> None:
+    _, r = run("--yes")
+    assert r is not None
+    assert all(row["failure"] is None and "billed" not in row for row in r["extraction"])
+
+
+def test_speech_errors_are_infra_failures(run: Runner, fake: FakeGateway, tmp_path: Path) -> None:
+    fake.unreachable_after = 1  # the first speech call answers, then the gateway is gone
+    bundle = make_bundle(tmp_path, audio_for=("1", "2"))
+    run("--yes", "--bundle", str(bundle), "--speech", "openai")
+    r = json.loads((tmp_path / "results.json").read_text(encoding="utf-8"))
+    assert [s["failure"] for s in r["speech"]] == [None, "infra"]
+
+
+def test_a_yes_run_will_not_replace_results_without_overwrite(
+    capsys: pytest.CaptureFixture[str], run: Runner, fake: FakeGateway, tmp_path: Path
+) -> None:
+    (tmp_path / "results.json").write_text('{"earlier": true}', encoding="utf-8")
+    code, r = run("--yes")
+    assert code == 2 and r == {"earlier": True} and fake.requests == []
+    assert "--overwrite" in capsys.readouterr().err
+    code, r = run("--yes", "--overwrite")
+    assert code == 0 and r is not None and len(r["extraction"]) == len(CASES.cases)
+
+
+def test_three_unreachable_calls_in_a_row_stop_the_run(
+    capsys: pytest.CaptureFixture[str], run: Runner, fake: FakeGateway, tmp_path: Path
+) -> None:
+    fake.unreachable_after = 1
+    code, r = run("--yes")
+    assert code == 1 and r is not None and r["incomplete"]
+    assert [e["error"] for e in r["extraction"]] == [
+        None,
+        "unreachable",
+        "unreachable",
+        "unreachable",
+    ]
+    assert (tmp_path / "report.md").exists()
+    assert "stopped answering" in capsys.readouterr().err
+
+
+def test_an_answered_call_resets_the_unreachable_count(clock: FakeClock, tmp_path: Path) -> None:
+    calls = {"n": 0}
+    answering = FakeGateway()
+
+    def flaky(request: httpx.Request) -> httpx.Response:
+        calls["n"] += 1
+        if calls["n"] % 3 == 1:  # calls 1, 4, 7, ... answer; two in a row fail between them
+            return answering.handler(request)
+        raise httpx.ConnectError("refused", request=request)
+
+    code = main(
+        ["--yes", "--out", str(tmp_path), "--matrix", "haiku"],
+        transport=httpx.MockTransport(flaky),
+        clock=clock,
+        sleep=clock.sleep,
+        environ={"AG_TRIAL_KEY": TRIAL_KEY},
+    )
+    r = json.loads((tmp_path / "results.json").read_text(encoding="utf-8"))
+    assert code == 0 and not r["incomplete"] and len(r["extraction"]) == len(CASES.cases)
+    assert sum(e["error"] == "unreachable" for e in r["extraction"]) > len(CASES.cases) // 2
+
+
 def test_a_call_error_is_recorded_and_graded_nothing(run: Runner, fake: FakeGateway) -> None:
     fake.llm_error = (502, "provider_bad_output")
     code, r = run("--yes")
@@ -348,9 +473,10 @@ def test_key_never_printed(
     capsys: pytest.CaptureFixture[str], run: Runner, fake: FakeGateway, tmp_path: Path
 ) -> None:
     run()
-    run("--yes", "--bundle", str(make_bundle(tmp_path, audio_for=("1",))), "--speech", "openai")
+    bundle = make_bundle(tmp_path, audio_for=("1",))
+    run("--yes", "--bundle", str(bundle), "--speech", "openai")
     fake.unreachable = True
-    run("--yes")
+    run("--yes", "--overwrite")
     captured = capsys.readouterr()
     assert TRIAL_KEY not in captured.out + captured.err
     assert TRIAL_KEY not in (tmp_path / "results.json").read_text(encoding="utf-8")

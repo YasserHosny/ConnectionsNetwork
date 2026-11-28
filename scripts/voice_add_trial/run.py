@@ -13,11 +13,18 @@ exits 0. With `--yes`, in order:
    sends the bundle's transcript, when the bundle has one (otherwise the case is listed under
    `missing_transcripts`). Each turn starts from `start_state`; earlier turns in the history are
    the cases' written sentences.
-`results.json` is rewritten (atomically) after every call, so a crash loses nothing. When the
-budget runs out the run stops, is marked `incomplete`, and still writes its results and report.
+Settings run cheapest first. `results.json` is rewritten (atomically) after every call, so a
+crash loses nothing; a `--yes` run refuses to replace an existing one without `--overwrite`. When
+the budget runs out, or three calls in a row find the gateway unreachable, the run stops, is
+marked `incomplete`, and still writes its results and report.
 
-Exit codes: 0 done (or planned), 1 stopped by the budget, 2 cannot run (no key, a bad bundle, the
-gateway unreachable or refusing the key on the first call).
+Every error row has `failure`: "model" when the model's answer was unusable (the gateway's
+`provider_bad_output` / `provider_refused`, which it bills, so `billed` is "unknown" and
+`cost_usd` "0" understates the spend: the final `usage` block is the true total), else "infra".
+
+Exit codes: 0 done (or planned), 1 stopped early (`incomplete`), 2 cannot run (no key, a bad
+bundle, results.json already there, the gateway unreachable or refusing the key on the first
+call).
 """
 
 from __future__ import annotations
@@ -59,6 +66,9 @@ from scripts.voice_add_trial.gateway import (
 from scripts.voice_add_trial.grade import cer, grade_turn
 
 KEY_ENV = "AG_TRIAL_KEY"
+# Gateway codes for a call the model answered unusably. The gateway settles these with real cost.
+MODEL_FAILURES = frozenset({"provider_bad_output", "provider_refused"})
+MAX_UNREACHABLE_IN_A_ROW = 3
 DEFAULT_GATEWAY = "http://127.0.0.1:8100"
 OUT_DIR = Path(__file__).with_name("out")
 TIMEZONE = ZoneInfo("Africa/Cairo")  # the trial app's timezone: its months are Cairo months
@@ -99,6 +109,10 @@ MAX_OUTPUT_TOKENS = 2000
 # Speech prices are the owner's to check (spec 3); this matches local.yaml's placeholder.
 SPEECH_PLACEHOLDER_PER_MINUTE = Decimal("0.006")
 MAX_AUDIO_SECONDS = 60  # the eval use case's max_audio_seconds
+# The expected (not worst) case: a short answer, and the system prompt cached after a setting's
+# first call (written to the cache on that call, read from it after).
+EXPECTED_OUTPUT_TOKENS = 300
+_EFFORT_RANK = {None: 0, "low": 1, "medium": 2}
 _MILLION = Decimal(1_000_000)
 _CENT = Decimal("0.01")
 
@@ -113,6 +127,16 @@ def call_worst_case(price: Price, input_bytes: int) -> Decimal:
     dearest = max(price.input, price.cache_write, price.cache_read)
     tokens_in = Decimal(input_bytes + EXTRA_INPUT_TOKENS)
     return (tokens_in * dearest + Decimal(MAX_OUTPUT_TOKENS) * price.output) / _MILLION
+
+
+def call_expected(price: Price, system_bytes: int, rest_bytes: int, *, first: bool) -> Decimal:
+    """A rough cost of one call: the system prompt at the cache rate, the rest at the input rate."""
+    cache = price.cache_write if first else price.cache_read
+    return (
+        Decimal(system_bytes) * cache
+        + Decimal(rest_bytes) * price.input
+        + Decimal(EXPECTED_OUTPUT_TOKENS) * price.output
+    ) / _MILLION
 
 
 def round_up_cents(amount: Decimal) -> Decimal:
@@ -142,9 +166,12 @@ class Job:
     messages: list[dict[str, str]]
 
     def input_bytes(self) -> int:
-        parts = [SYSTEM_PROMPT, self.context, *(m["content"] for m in self.messages)]
-        schema = json.dumps(OUTPUT_SCHEMA)
-        return sum(len(p.encode("utf-8")) for p in parts) + len(schema.encode("utf-8"))
+        return len(SYSTEM_PROMPT.encode("utf-8")) + self.uncached_bytes()
+
+    def uncached_bytes(self) -> int:
+        """Everything sent but the (cached) system prompt."""
+        parts = [self.context, *(m["content"] for m in self.messages), json.dumps(OUTPUT_SCHEMA)]
+        return sum(len(p.encode("utf-8")) for p in parts)
 
 
 def _matrix(value: str) -> list[Setting]:
@@ -154,7 +181,9 @@ def _matrix(value: str) -> list[Setting]:
         raise argparse.ArgumentTypeError(
             f"unknown matrix names {unknown}; choose from {DEFAULT_MATRIX}"
         )
-    return [Setting(n, *MATRIX[n]) for n in dict.fromkeys(names)]
+    settings = [Setting(n, *MATRIX[n]) for n in dict.fromkeys(names)]
+    # Cheapest first, so a run stopped by the cap has the cheap settings whole.
+    return sorted(settings, key=lambda s: (PRICES[s.model].output, _EFFORT_RANK[s.effort]))
 
 
 def _providers(value: str) -> list[str]:
@@ -175,6 +204,7 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--gateway", default=DEFAULT_GATEWAY, help=f"default {DEFAULT_GATEWAY}")
     p.add_argument("--out", type=Path, default=OUT_DIR, help="where results.json and report.md go")
     p.add_argument("--yes", action="store_true", help="really make the calls (they cost money)")
+    p.add_argument("--overwrite", action="store_true", help="replace an existing results.json")
     return p
 
 
@@ -204,6 +234,15 @@ def _print_plan(jobs: Sequence[Job], audios: int, providers: Sequence[str]) -> N
     speech_calls = audios * len(providers)
     speech = speech_calls * Decimal(MAX_AUDIO_SECONDS) / 60 * SPEECH_PLACEHOLDER_PER_MINUTE
     settings = len({j.setting for j in jobs})
+    system_bytes = len(SYSTEM_PROMPT.encode("utf-8"))
+    seen: set[Setting] = set()
+    expected = Decimal(0)
+    for j in jobs:
+        price = PRICES[j.setting.model]
+        expected += call_expected(
+            price, system_bytes, j.uncached_bytes(), first=j.setting not in seen
+        )
+        seen.add(j.setting)
     print(
         f"Planned: {len(jobs)} extraction calls ({settings} settings), "
         f"{speech_calls} speech calls ({audios} recordings x {len(providers)} providers)."
@@ -212,6 +251,15 @@ def _print_plan(jobs: Sequence[Job], audios: int, providers: Sequence[str]) -> N
         f"The worst case is ${round_up_cents(llm + speech)}: extraction ${round_up_cents(llm)}, "
         f"speech ${round_up_cents(speech)} at a placeholder price of "
         f"${SPEECH_PLACEHOLDER_PER_MINUTE} a minute and {MAX_AUDIO_SECONDS} s a recording."
+    )
+    print(
+        f"Expected (a rough estimate, not a limit): about ${round_up_cents(expected + speech)}, "
+        f"with the system prompt cached after each setting's first call, "
+        f"{EXPECTED_OUTPUT_TOKENS} output tokens a call and speech at the worst case."
+    )
+    print(
+        "The gateway enforces the trial cap on every call: a run that reaches it stops "
+        "incomplete, with whole settings, cheapest first."
     )
     print("Nothing was sent. Run again with --yes to make these calls.")
 
@@ -225,6 +273,19 @@ def _write(results: Mapping[str, Any], out_dir: Path) -> None:
     tmp = out_dir / "results.json.tmp"
     tmp.write_text(json.dumps(results, ensure_ascii=False, indent=1), encoding="utf-8")
     os.replace(tmp, out_dir / "results.json")
+
+
+class _GatewayGone(Exception):
+    """Several calls in a row found the gateway unreachable."""
+
+
+def _failure(error: str | None) -> dict[str, str | None]:
+    """How a row failed: the model (billed, amount unknown) or the infrastructure."""
+    if error is None:
+        return {"failure": None}
+    if error in MODEL_FAILURES:
+        return {"failure": "model", "billed": "unknown"}
+    return {"failure": "infra"}
 
 
 def _first_call_failed(gateway: str, error: str | None) -> bool:
@@ -269,6 +330,12 @@ def main(
         _print_plan(jobs, len(audios), args.speech)
         return 0
 
+    if (args.out / "results.json").exists() and not args.overwrite:
+        print(
+            f"{args.out / 'results.json'} is already there. Move it away, or pass --overwrite.",
+            file=sys.stderr,
+        )
+        return 2
     key = env.get(KEY_ENV, "")
     if not key:
         print(f"Set {KEY_ENV} to the trial app's key (it is never an argument).", file=sys.stderr)
@@ -296,6 +363,14 @@ def main(
 
     client = GatewayClient(args.gateway, key, transport, clock=clock, sleep=sleep)
     first = True
+    unreachable_in_a_row = 0
+
+    def count(error: str | None) -> None:
+        nonlocal unreachable_in_a_row
+        unreachable_in_a_row = unreachable_in_a_row + 1 if error == UNREACHABLE else 0
+        if unreachable_in_a_row >= MAX_UNREACHABLE_IN_A_ROW:
+            raise _GatewayGone
+
     try:
         try:
             for case, audio in audios:
@@ -313,9 +388,11 @@ def main(
                             "cost_usd": str(heard.cost_usd),
                             "latency_s": heard.latency_s,
                             "error": heard.error,
+                            **_failure(heard.error),
                         }
                     )
                     _write(results, args.out)
+                    count(heard.error)
             for job in jobs:
                 answer = client.complete(
                     model=job.setting.model,
@@ -350,12 +427,20 @@ def main(
                         "cost_usd": str(answer.cost_usd),
                         "latency_s": answer.latency_s,
                         "error": answer.error,
+                        **_failure(answer.error),
                     }
                 )
                 _write(results, args.out)
+                count(answer.error)
         except BudgetExhausted:
             results["incomplete"] = True
             print("The trial budget is used up: the run stopped early.", file=sys.stderr)
+        except _GatewayGone:
+            results["incomplete"] = True
+            print(
+                f"The gateway at {args.gateway} stopped answering: the run stopped early.",
+                file=sys.stderr,
+            )
         results["usage"] = client.usage(datetime.now(TIMEZONE).strftime("%Y-%m"))
     finally:
         client.close()

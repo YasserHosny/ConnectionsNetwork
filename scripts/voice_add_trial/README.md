@@ -256,7 +256,9 @@ error codes only: never what you said and never what a model answered.
 
   Pick server mode in step 9, with the named setting, if OpenAI's error rate in that report's
   **Speech** table is clearly lower than the browser's.
-- **Failing cases.** Each failing browser case shows its browser error rate (CER). A case that fails
+- **Failing cases.** Each failing case lists the fields it got wrong and, when the reply missed a
+  question or asked one it should not, which (by field, never the reply itself). Each failing
+  browser case shows its browser error rate (CER). A case that fails
   only on browser transcripts with a high CER (cases 6, 12 and 13 are the likely ones) is a speech
   problem, not a model one.
 - **Max output tokens and Truncated.** The most output a call used, thinking included, and how many
@@ -265,7 +267,11 @@ error codes only: never what you said and never what a model answered.
   field. That is a prompt or model problem to bring back to the team, not something to configure.
 - **Incomplete / "re-run".** The run stopped before finishing (the cap, the gateway stopped
   answering, or it gave the same error five times in a row: fix that one first, as in step 6), and
-  a setting with turns not run is not eligible for the pick. The $5 cap is monthly and
+  a setting with turns not run is not eligible for the pick. "browser extraction planned but not
+  run — re-run" means the run stopped before that setting's first browser call: the written
+  result alone is never the pick of a run that planned browser transcripts. While anything is
+  incomplete and nothing passes, the reason starts with "The browser comparison is incomplete —
+  re-run": re-run before thinking about server speech. The $5 cap is monthly and
   already partly spent: either raise `connections-trial` `monthly_cap_usd` in `local.yaml` (placeholder
   value; restart the gateway, step 3) or start from a fresh ledger: `docker rm -f ag-trial-pg`, step 1
   again, then **restart the gateway** (`kill %1`, step 3), since it holds a connection to the old
@@ -286,7 +292,9 @@ uv run --project apps/api python -m scripts.voice_add_trial.regrade scripts/voic
 
 It measures the cases, not the models: when a change alters what a model was given (a sentence, or
 an expectation that a later case starts from), the report names those cases under "Inputs changed",
-and only a re-run measures them. To rebuild `report.md` alone, run
+and only a re-run measures them. A case **added** to `cases.yaml` since the run was never sent to
+a model: the report names it under "Cases added since the run", and when it has something to
+grade no setting is eligible until a re-run. To rebuild `report.md` alone, run
 `python -m scripts.voice_add_trial.report` on the same file the same way.
 
 ## 9. Apply the result

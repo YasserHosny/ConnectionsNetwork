@@ -461,12 +461,20 @@ def main(
         return 2
 
     transcripts = {c.id: item.transcript for c in cases.cases if (item := bundle.get(c.id))}
+    planned_sources = [WRITTEN, BROWSER] if any(j.source == BROWSER for j in jobs) else [WRITTEN]
     results: dict[str, Any] = {
         "started_at": datetime.now(UTC).isoformat(timespec="seconds"),
         "gateway": args.gateway,
         "prompt_sha256": PROMPT_SHA256,
         "matrix": [asdict(s) for s in args.matrix],
-        "sources": [WRITTEN, BROWSER] if any(j.source == BROWSER for j in jobs) else [WRITTEN],
+        "sources": planned_sources,
+        # What the run set out to do, so a run stopped before its first browser turn is not read
+        # as a run with no recordings (report.py), and regrade.py can tell cases added since.
+        "planned_sources": planned_sources,
+        "planned_browser_cases": list(
+            dict.fromkeys(j.case.id for j in jobs if j.source == BROWSER)
+        ),
+        "case_ids": [c.id for c in cases.cases],
         "speech_providers": args.speech,
         "incomplete": False,
         "stopped": None,

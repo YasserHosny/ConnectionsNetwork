@@ -545,3 +545,72 @@ def test_an_incomplete_report_says_what_stopped_the_run(tmp_path: Path) -> None:
     assert "provider_unavailable 5 times in a row" in text
     doc["stopped"] = {"reason": "repeated_error", "code": "PLANTED text with spaces"}
     assert "PLANTED" not in write(doc, tmp_path).read_text(encoding="utf-8")
+
+
+# --- review fixes: planned sources, added cases, re-run first, reply failures ---------------------
+
+
+def test_browser_planned_but_no_browser_row_gives_no_written_pick() -> None:
+    doc = results_where(haiku=dict(sources=("written",)))
+    doc["planned_sources"] = ["written", "browser"]
+    doc["planned_browser_cases"] = list(CASE_IDS)
+    p = pick(summarise(doc))
+    assert p.choice is None and "no recordings" not in p.reason.lower()
+    assert "browser extraction planned but not run — re-run" in p.reason
+    # A setting of the matrix with no browser row at all is named too.
+    doc = results_where(haiku=dict(), sonnet_low=dict(cost="0.0001", sources=("written",)))
+    s = summarise(doc)
+    assert s.extraction[key("sonnet_low")].turns == 0
+    p = pick(s)
+    assert p.choice == ("claude-haiku-4-5", None)
+    assert "claude-sonnet-5-5 / low (browser extraction planned but not run — re-run)" in p.reason
+
+
+def test_a_written_only_plan_still_picks_on_written_text() -> None:
+    rows = setting_rows("haiku", sources=("written",))
+    doc = results_doc(rows, sources=("written",)) | {"planned_sources": ["written"]}
+    doc["planned_browser_cases"] = []
+    p = pick(summarise(doc))
+    assert p.choice == ("claude-haiku-4-5", None) and "no recordings" in p.reason.lower()
+
+
+def test_cases_added_since_the_run_make_every_setting_ineligible(tmp_path: Path) -> None:
+    doc = results_where(haiku=dict())
+    assert pick(summarise(doc)).choice == ("claude-haiku-4-5", None)
+    doc["regraded"] = {"at": "2026-11-29T10:00:00+00:00", "added": ["5"], "unmeasured": ["5"]}
+    s = summarise(doc)
+    for r in s.extraction.values():
+        assert r.not_run == 1 and "case 5 added since the run" in (r.incomplete() or "")
+    p = pick(s)
+    assert p.choice is None and "case 5 added since the run" in p.reason
+    text = write(doc, tmp_path).read_text(encoding="utf-8")
+    assert "Cases added since the run" in text and "5" in text.split("Cases added")[1]
+
+
+def test_infra_errors_lead_the_reason_with_a_re_run_not_server_speech() -> None:
+    p = pick(summarise(results_where(haiku=dict(browser=dict(infra_errors=1)))))
+    assert p.choice is None
+    assert p.reason.startswith("The browser comparison is incomplete — re-run")
+    assert "server speech" not in p.reason
+    # A complete browser comparison that fails on quality still points at server speech.
+    assert "try server speech" in pick(summarise(results_where_only_written_passes())).reason
+
+
+def test_failing_cases_list_reply_only_failures_by_name(tmp_path: Path) -> None:
+    doc = results_where(haiku=dict())
+    m, e = SETTINGS["haiku"]
+    for r in doc["extraction"]:
+        if r["case_id"] == "2" and r["source"] == "browser":
+            r["grade"] |= {"reply_ok": False, "reply_not_asked": ["phone"]}
+            r["grade"]["reply_asked_wrongly"] = ["strength"]
+        if r["case_id"] == "3" and r["source"] == "written":
+            r["grade"]["reply_ok"] = False  # an older grade: no names
+    text = write(doc, tmp_path).read_text(encoding="utf-8")
+    failing = text.split("## Failing cases")[1].split("\n## ")[0]
+    assert "every turn was right" not in failing
+    assert (
+        "- case 2 (browser CER 20.0%): reply did not ask phone; "
+        "reply asked when it shouldn't strength" in failing
+    )
+    assert "- case 3: reply did not ask / asked when it shouldn't" in failing
+    assert m in failing and e is None

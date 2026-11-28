@@ -237,3 +237,43 @@ def test_a_grading_exception_in_regrade_keeps_the_row_and_a_later_regrade_grades
     three = row_of(load(path), "3")
     assert three["grade"] is not None and "grade_error" not in three
     assert three["failure"] is None
+
+
+def test_a_case_added_since_the_run_is_unmeasured_and_named(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    run_trial(tmp_path, FakeGateway())
+    doc = yaml.safe_load(CASES_PATH.read_text(encoding="utf-8"))
+    doc["cases"].append(
+        {"id": "18", "say": "ضيف منى.", "expect": {"nameAr": ["منى"]}, "declined": []}
+    )
+    doc["cases"].append({"id": "19", "say": "تمام.", "expect": {}, "declined": []})
+    cases = tmp_path / "added.yaml"
+    cases.write_text(yaml.safe_dump(doc, allow_unicode=True), encoding="utf-8")
+    path = tmp_path / "results.json"
+    no_network(monkeypatch)
+    assert regrade.main([str(path), "--cases", str(cases)]) == 0
+    after = load(path)
+    assert after["case_ids"] == [str(i) for i in range(1, 18)]  # the run's, unchanged
+    assert after["regraded"]["added"] == ["18", "19"]
+    assert after["regraded"]["unmeasured"] == ["18"]  # 19 has nothing to grade
+    rows = report.summarise(after).extraction.values()
+    assert all("case 18 added since the run" in (r.incomplete() or "") for r in rows)
+    text = (tmp_path / "report.md").read_text(encoding="utf-8")
+    assert "Cases added since the run" in text
+    assert "18" in capsys.readouterr().err
+
+
+def test_a_case_removed_since_the_run_is_reported(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run_trial(tmp_path, FakeGateway())
+    path = tmp_path / "results.json"
+    doc = load(path)
+    doc["case_ids"].append("99")  # planned, never run (no rows), and gone from the cases file
+    path.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
+    no_network(monkeypatch)
+    assert regrade.main([str(path)]) == 0
+    assert load(path)["regraded"]["removed"] == ["99"]
+    text = (tmp_path / "report.md").read_text(encoding="utf-8")
+    assert "Cases removed since the run" in text and "99" in text

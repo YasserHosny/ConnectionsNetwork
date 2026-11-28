@@ -17,6 +17,13 @@ from what the model was given (its sentence, start form, history or the vocabula
 `regraded.inputs_changed` and in the report: re-run those cases to measure the new inputs.
 A row with no stored draft (from an older run) keeps its grade and is counted as `kept`.
 
+The run's own case ids (`case_ids`) are compared with the cases file's. A case added since the run
+is named under `regraded.added`; one with graded items is also `unmeasured`, and the report counts
+it as a turn not run for every setting, so nothing is picked until a re-run. A case the run had
+that is gone from the cases file is named under `regraded.removed` (or, when it has rows, regrade
+refuses: those rows cannot be graded). A grading exception on a row keeps the row and its answer,
+with `grade_error` (the class name) and `failure: "model"`, as in run.py.
+
 Exit codes: 0 done, 2 cannot (no such file, not JSON, a case the cases file does not have, a bad
 cases file).
 """
@@ -83,6 +90,18 @@ def _input_changed(row: Mapping[str, Any], cases: TrialCases, case: TurnCase) ->
     return input_sha256(context, messages, str(row.get("source"))) != stored
 
 
+def _run_case_ids(results: Mapping[str, Any]) -> list[str]:
+    """The case ids the run was made with: `case_ids`, or (an older run) every id it mentions."""
+    if isinstance(results.get("case_ids"), list):
+        return [str(c) for c in results["case_ids"]]
+    seen = [
+        *(str(c) for c in results.get("missing_transcripts") or []),
+        *(str(b.get("case_id")) for b in results.get("browser_speech") or []),
+        *(str(r.get("case_id")) for r in results.get("extraction") or []),
+    ]
+    return list(dict.fromkeys(seen))
+
+
 def regrade(results: dict[str, Any], cases: TrialCases) -> dict[str, Any]:
     """`results` graded again with `cases` (a new document; the input is not changed)."""
     by_id = {c.id: c for c in cases.cases}
@@ -124,12 +143,22 @@ def regrade(results: dict[str, Any], cases: TrialCases) -> dict[str, Any]:
         row["required_total"] = graded.required_total
 
     order = [c.id for c in cases.cases]
-    out["cases_with_items"] = cases_with_items(cases)
+    with_items = cases_with_items(cases)
+    run_ids = _run_case_ids(results)
+    added = [c for c in order if c not in set(run_ids)]
+    out["cases_with_items"] = with_items
     out["regraded"] = {
         "at": datetime.now(UTC).isoformat(timespec="seconds"),
         "rows": len(rows),
         "kept": kept,
         "inputs_changed": [c for c in order if c in changed],
+        # Cases in the cases file that the run never had: the ones with graded items were not
+        # measured, so report.py counts them as turns not run for every setting.
+        "added": added,
+        "unmeasured": [c for c in added if c in with_items],
+        # Cases the run had that the cases file no longer has (and that have no rows: a row of
+        # a removed case is an error above).
+        "removed": [c for c in run_ids if c not in by_id],
     }
     return out
 
@@ -169,6 +198,16 @@ def main(argv: Sequence[str] | None = None) -> int:
             f"{', '.join(info['inputs_changed'])} (their sentence, start form, history or the "
             "vocabulary changed since the run): re-run them to measure the new inputs.",
             file=sys.stderr,
+        )
+    if info["unmeasured"]:
+        print(
+            f"Cases {', '.join(info['unmeasured'])} were added since the run and have graded "
+            "items: they were never measured, so no setting can be picked until a re-run.",
+            file=sys.stderr,
+        )
+    if info["removed"]:
+        print(
+            f"Cases {', '.join(info['removed'])} are no longer in the cases file.", file=sys.stderr
         )
     print(f"Regraded {info['rows']} rows. Results: {args.results}; report: {path}")
     return 0

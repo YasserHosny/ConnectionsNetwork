@@ -567,3 +567,14 @@ def test_an_invented_decline_is_invented_when_nothing_was_or_should_be_declined(
     assert (g.fields_total, g.fields_correct, g.wrong) == (0, 0, [])
     nothing = grade_turn(case, start, Draft(), committed.vocabulary, start_declined=declined)
     assert nothing.invented == []
+
+
+def test_the_grade_names_the_reply_failures() -> None:
+    c = case_expect(nameAr=["كريم"], reply_asks=["phone"], reply_not_asks=["strength"])
+    g = grade_turn(
+        c, FormState(), draft(nameAr="كريم", reply="علاقتك بيه إيه؟"), V, start_declined=()
+    )
+    assert not g.reply_ok
+    assert (g.reply_not_asked, g.reply_asked_wrongly) == (["phone"], ["strength"])
+    ok = grade_turn(c, FormState(), draft(nameAr="كريم", reply="رقمه إيه؟"), V, start_declined=())
+    assert ok.reply_ok and (ok.reply_not_asked, ok.reply_asked_wrongly) == ([], [])

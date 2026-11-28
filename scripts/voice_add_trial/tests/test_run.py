@@ -840,3 +840,24 @@ def test_a_grading_exception_keeps_the_paid_answer_and_the_row(
     (written,) = summarise(r).extraction.values()
     assert written.model_errors == len(CASES.cases) and written.fields_correct == 0
     assert written.fields_total == sum(row["fields_total"] for row in r["extraction"])
+
+
+def test_a_budget_stop_before_the_first_browser_turn_gives_no_written_pick(
+    run: Runner, fake: FakeGateway, tmp_path: Path
+) -> None:
+    last = CASES.cases[-1].id
+    others = tuple(c.id for c in CASES.cases[:-1])
+    bundle = make_bundle(tmp_path, without_transcript_for=others)
+    fake.budget_after = len(
+        CASES.cases
+    )  # every written turn, then the budget stops the browser one
+    code, r = run("--yes", "--bundle", str(bundle))
+    assert code == 1 and r is not None and r["incomplete"]
+    assert {row["source"] for row in r["extraction"]} == {"written"}
+    assert r["planned_sources"] == ["written", "browser"]
+    assert r["planned_browser_cases"] == [last]
+    assert r["case_ids"] == [c.id for c in CASES.cases]
+    text = (tmp_path / "report.md").read_text(encoding="utf-8")
+    p = text.split("## Pick")[1]
+    assert "**Choice:** —" in p and "No recordings" not in text
+    assert "browser extraction planned but not run — re-run" in p

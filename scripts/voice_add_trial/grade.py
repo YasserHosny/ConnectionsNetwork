@@ -155,6 +155,9 @@ class TurnGrade:
     reply_ok: bool
     dropped: list[str]
     wrong: list[str] = field(default_factory=list)
+    # Why `reply_ok` is false, by tier name only: asks the reply missed, and asks it made wrongly.
+    reply_not_asked: list[str] = field(default_factory=list)
+    reply_asked_wrongly: list[str] = field(default_factory=list)
 
 
 # --- comparing single values ----------------------------------------------------------------------
@@ -397,6 +400,8 @@ def grade_turn(
         and any(s.existing and not _has_existing_skill(s, end.skills) for s in skills.values)
     )
 
+    not_asked = [n for n in case.reply_asks if not asks(draft.reply, n)]
+    asked_wrongly = [n for n in case.reply_not_asks if asks(draft.reply, n)]
     return TurnGrade(
         case_id=case.id,
         fields_total=total,
@@ -406,8 +411,9 @@ def grade_turn(
         invented=invented,
         overwritten=overwritten,
         new_skill_when_existing=list(draft.new_skills) if missed_existing else [],
-        reply_ok=all(asks(draft.reply, n) for n in case.reply_asks)
-        and not any(asks(draft.reply, n) for n in case.reply_not_asks),
+        reply_ok=not (not_asked or asked_wrongly),
         dropped=list(draft.dropped),
         wrong=wrong,
+        reply_not_asked=not_asked,
+        reply_asked_wrongly=asked_wrongly,
     )

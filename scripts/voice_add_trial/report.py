@@ -15,7 +15,12 @@ How the numbers are made:
 - a model failure (`failure: "model"`) is a failed turn: its `fields_total` and `required_total`
   join the denominators with nothing correct, and its reply counts as not ok;
 - an infra failure (`failure: "infra"`) is left out of every number but the error count, and makes
-  its setting ineligible for the pick (it was not measured whole); so does a turn not run at all;
+  its setting ineligible for the pick (it was not measured whole); so does a turn not run at all,
+  counted against the plan (`case_ids`, `planned_browser_cases`), and so does a graded case added
+  to the cases file since the run (`regraded.unmeasured`, from regrade.py). Every planned (setting,
+  source) gets a row: one that never ran shows 0 turns, "planned but not run — re-run";
+- a failing case lists its invented, overwritten and wrong fields, and a reply that missed an ask
+  or asked what it should not (by tier name, never the reply);
 - cost per case is the mean `cost_usd` of the successful rows; latency p50 / p95 are nearest-rank
   over the successful rows; max output tokens is the most a successful row used (thinking
   included), and truncated counts the answers cut off at the output cap.
@@ -23,11 +28,13 @@ How the numbers are made:
 The pick: the cheapest setting (mean cost per case on browser rows) with invented = 0,
 overwritten = 0 and field accuracy >= 90% on browser rows; ties go to the lower effort, then the
 model id. Only when every case with graded items (`cases_with_items`) has a browser transcript:
-otherwise there is no browser pick, and the written rows are shown as information only. Nothing
-passing on browser rows but something on written rows means: try server speech, with that
-written setting as the model. With no browser rows at all, the pick is made on written rows, with
-a "no recordings" note. A failing browser case is listed with its browser CER, so a speech
-failure can be told from a model one.
+otherwise there is no browser pick, and the written rows are shown as information only. While a
+browser row is incomplete (infra errors, turns not run) and nothing passes, the reason leads with
+the re-run. Only a whole browser comparison where nothing passes, with something passing on
+written rows, means: try server speech, with that written setting as the model. Only a run that
+planned no browser extraction (`planned_sources`) is picked on written rows, with a "no
+recordings" note. A failing browser case is listed with its browser CER, so a speech failure can
+be told from a model one.
 
 The report prints counts, field names, case ids, gateway error codes and per-case error rates
 only: never a transcript, a model reply or any other answer text. results.json keeps each row's
@@ -72,6 +79,9 @@ class FailingCase:
     failure: str | None = None  # "model" or "infra"
     error: str | None = None  # the gateway's code
     cer: float | None = None  # the case's browser CER, on a browser row
+    reply_failed: bool = False  # the reply asked what it should not, or missed an ask
+    reply_not_asked: tuple[str, ...] = ()  # tier names only, never the reply
+    reply_asked_wrongly: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -98,6 +108,7 @@ class ExtractionRow:
     failing: tuple[FailingCase, ...]
     max_output_tokens: int | None = None  # the most a successful row used
     truncated: int = 0  # answers cut off at the output cap (model errors too)
+    unmeasured: tuple[str, ...] = ()  # graded cases added since the run (counted in not_run)
 
     @property
     def setting(self) -> Setting:
@@ -117,11 +128,14 @@ class ExtractionRow:
 
     def incomplete(self) -> str | None:
         """Why this row was not measured whole, or None."""
+        if self.turns == 0:  # planned (results.json says so), and not one turn of it ran
+            return f"{self.source} extraction planned but not run — re-run"
         parts = []
         if self.infra_errors:
             parts.append(_plural(self.infra_errors, "infra error"))
         if self.not_run:
-            parts.append(_plural(self.not_run, "turn") + " not run")
+            added = f" ({_cases(self.unmeasured)} added since the run)" if self.unmeasured else ""
+            parts.append(_plural(self.not_run, "turn") + " not run" + added)
         return f"incomplete: {', '.join(parts)} — re-run" if parts else None
 
     def problems(self) -> list[str]:
@@ -133,7 +147,7 @@ class ExtractionRow:
             out.append(f"invented {self.invented}")
         if self.overwritten:
             out.append(f"overwritten {self.overwritten}")
-        if self.fields_total == 0:
+        if self.fields_total == 0 and self.turns:
             out.append("no graded fields")
         elif self.fields_correct * PASS_DENOMINATOR < self.fields_total * PASS_NUMERATOR:
             out.append(f"field accuracy {_pct(self.field_accuracy)} (needs 90.0%)")
@@ -159,6 +173,9 @@ class Summary:
     has_browser: bool
     # Cases with graded items and no browser transcript: while there are any, no browser pick.
     uncovered: tuple[str, ...] = ()
+    # The run planned browser extraction (`planned_sources`): then a pick is never made on written
+    # text alone, even when no browser turn ran.
+    browser_planned: bool = False
 
 
 @dataclass(frozen=True)
@@ -169,6 +186,10 @@ class Pick:
 
 def _plural(n: int, word: str) -> str:
     return f"{n} {word}" + ("" if n == 1 else "s")
+
+
+def _cases(ids: Sequence[str]) -> str:
+    return ("case " if len(ids) == 1 else "cases ") + ", ".join(_code(i) for i in ids)
 
 
 def _code(error: object) -> str:
@@ -187,12 +208,39 @@ def _mean(values: Sequence[float]) -> float | None:
     return sum(values) / len(values) if values else None
 
 
-def _expected_turns(results: Mapping[str, Any]) -> dict[str, int] | None:
-    """Turns per setting a whole run makes, per source; None when results.json cannot tell."""
-    if "browser_speech" not in results or "missing_transcripts" not in results:
-        return None
-    browser = len(results["browser_speech"])
-    return {WRITTEN: browser + len(results["missing_transcripts"]), BROWSER: browser}
+def _expected_turns(results: Mapping[str, Any]) -> dict[str, int | None]:
+    """Turns per setting a whole run makes, per source (None when results.json cannot tell).
+
+    From the plan (`case_ids`, `planned_browser_cases`), or for an older run from the transcripts.
+    """
+    planned_browser = results.get("planned_browser_cases")
+    case_ids = results.get("case_ids")
+    known = "browser_speech" in results and "missing_transcripts" in results
+    browser = len(results.get("browser_speech") or []) if known else None
+    if isinstance(planned_browser, list):
+        browser = len(planned_browser)
+    written = (
+        browser + len(results["missing_transcripts"]) if known and browser is not None else None
+    )
+    if isinstance(case_ids, list):
+        written = len(case_ids)
+    return {WRITTEN: written, BROWSER: browser}
+
+
+def _planned_sources(results: Mapping[str, Any]) -> list[str]:
+    """The sources the run planned (`planned_sources`; `sources` in an older run)."""
+    for name in ("planned_sources", "sources"):
+        value = results.get(name)
+        if isinstance(value, list):
+            return [str(v) for v in value]
+    return []
+
+
+def _unmeasured(results: Mapping[str, Any]) -> tuple[str, ...]:
+    """Cases with graded items added to the cases file since the run (regrade.py)."""
+    regraded = results.get("regraded")
+    ids = regraded.get("unmeasured") if isinstance(regraded, Mapping) else None
+    return tuple(str(c) for c in ids) if isinstance(ids, list) else ()
 
 
 def _kind(r: Mapping[str, Any]) -> str:
@@ -200,6 +248,10 @@ def _kind(r: Mapping[str, Any]) -> str:
     if r.get("error") is None and r.get("grade") is not None:
         return "ok"
     return "model" if r.get("failure") == "model" else "infra"
+
+
+def _names(value: object) -> tuple[str, ...]:
+    return tuple(_code(v) for v in value) if isinstance(value, list) else ()
 
 
 def _failing_case(r: Mapping[str, Any], kind: str, cer: float | None) -> FailingCase | None:
@@ -210,7 +262,8 @@ def _failing_case(r: Mapping[str, Any], kind: str, cer: float | None) -> Failing
             error = f"grade_error {_code(r.get('grade_error'))}"  # the grader failed, not the call
         return FailingCase(case_id, failure=kind, error=error, cer=cer)
     g = r["grade"]
-    if not (g["invented"] or g["overwritten"] or g["wrong"]):
+    reply_failed = g.get("reply_ok") is False
+    if not (g["invented"] or g["overwritten"] or g["wrong"] or reply_failed):
         return None
     return FailingCase(
         case_id,
@@ -218,6 +271,9 @@ def _failing_case(r: Mapping[str, Any], kind: str, cer: float | None) -> Failing
         overwritten=tuple(g["overwritten"]),
         wrong=tuple(g["wrong"]),
         cer=cer,
+        reply_failed=reply_failed,
+        reply_not_asked=_names(g.get("reply_not_asked")),
+        reply_asked_wrongly=_names(g.get("reply_asked_wrongly")),
     )
 
 
@@ -231,6 +287,7 @@ def _extraction_row(
     rows: Sequence[Mapping[str, Any]],
     expected: int | None,
     cer_of: Mapping[str, float],
+    unmeasured: tuple[str, ...] = (),
 ) -> ExtractionRow:
     model, effort, source = key
     kinds = [_kind(r) for r in rows]
@@ -252,7 +309,7 @@ def _extraction_row(
         effort=effort,
         source=source,
         turns=len(rows),
-        not_run=max(0, expected - len(rows)) if expected is not None else 0,
+        not_run=(max(0, expected - len(rows)) if expected is not None else 0) + len(unmeasured),
         fields_correct=sum(g["fields_correct"] for g in grades),
         fields_total=sum(g["fields_total"] for g in grades)
         + sum(int(r.get("fields_total", 0)) for r in model_failed),
@@ -274,6 +331,7 @@ def _extraction_row(
         truncated=sum(
             r.get("truncated") is True or r.get("error") == "provider_truncated" for r in rows
         ),
+        unmeasured=unmeasured,
     )
 
 
@@ -302,6 +360,11 @@ def summarise(results: Mapping[str, Any]) -> Summary:
     groups: dict[Key, list[Mapping[str, Any]]] = {}
     for r in results.get("extraction") or []:
         groups.setdefault((r["model"], r["effort"], r["source"]), []).append(r)
+    # Every planned (setting, source) gets a row, so one that never ran is named, and ineligible.
+    planned = _planned_sources(results)
+    for m in results.get("matrix") or []:
+        for source in planned:
+            groups.setdefault((m["model"], m["effort"], source), [])
     keys = sorted(
         groups,
         key=lambda k: (
@@ -318,9 +381,9 @@ def summarise(results: Mapping[str, Any]) -> Summary:
         for b in results.get("browser_speech") or []
         if b.get("cer") is not None
     }
+    unmeasured = _unmeasured(results)
     extraction = {
-        k: _extraction_row(k, groups[k], None if expected is None else expected.get(k[2]), cer_of)
-        for k in keys
+        k: _extraction_row(k, groups[k], expected.get(k[2]), cer_of, unmeasured) for k in keys
     }
 
     by_provider: dict[str, list[Mapping[str, Any]]] = {}
@@ -350,6 +413,7 @@ def summarise(results: Mapping[str, Any]) -> Summary:
         browser_cases=len(browser),
         has_browser=any(k[2] == BROWSER for k in extraction),
         uncovered=_uncovered(results),
+        browser_planned=BROWSER in planned or any(k[2] == BROWSER for k in extraction),
     )
 
 
@@ -396,17 +460,21 @@ def _nothing_passes(rows: Sequence[ExtractionRow], source: str) -> str:
     )
 
 
-def _written_info(written: Sequence[ExtractionRow]) -> str:
-    """The written rows' result, as information next to a browser result that cannot pick."""
+def _written_info(written: Sequence[ExtractionRow], *, server_speech: bool = True) -> str:
+    """The written rows' result, as information next to a browser result that cannot pick.
+
+    `server_speech` names the passing setting as the one to use with server speech: only where the
+    browser side is the problem (missing transcripts), never while a re-run is still owed.
+    """
     if not written:
         return ""
     head = " On written text only (information, not a pick):"
     passing = _cheapest_first(r for r in written if not r.problems())
     if passing:
         best = passing[0]
+        use = "; it is the model setting to use with server speech" if server_speech else ""
         return (
-            f"{head} {label(best.setting)} is the cheapest setting passing, at {_cost(best)}; it "
-            "is the model setting to use with server speech."
+            f"{head} {label(best.setting)} is the cheapest setting passing, at {_cost(best)}{use}."
             f"{_ineligible_note(written, WRITTEN)}"
         )
     return (
@@ -421,12 +489,12 @@ def pick(summary: Summary) -> Pick:
     written = [r for r in rows if r.source == WRITTEN]
     browser = [r for r in rows if r.source == BROWSER]
 
-    if not browser:
+    if not summary.browser_planned:
         if not written:
             return Pick(None, "No extraction rows: there is nothing to pick from.")
         note = (
-            "No recordings: there are no browser rows, so this is evaluated on written text only, "
-            "which measures the model but not speech."
+            "No recordings: the run planned no browser extraction, so this is evaluated on "
+            "written text only, which measures the model but not speech."
         )
         passing = _cheapest_first(r for r in written if not r.problems())
         if passing:
@@ -442,6 +510,21 @@ def pick(summary: Summary) -> Pick:
         )
         return Pick(None, reason)
 
+    if not browser:  # planned, but results.json names no setting to hang the rows on
+        return Pick(
+            None,
+            "No browser row: browser extraction planned but not run — re-run."
+            f"{_written_info(written, server_speech=False)}",
+        )
+
+    # Infra errors or turns not run: the browser comparison is not whole, so a re-run comes first.
+    rerun = (
+        f"The browser comparison is incomplete — re-run before choosing."
+        f"{_ineligible_note(browser, BROWSER)}"
+        if any(r.incomplete() for r in browser)
+        else ""
+    )
+
     if summary.uncovered:
         n = len(summary.uncovered)
         head = (
@@ -450,8 +533,9 @@ def pick(summary: Summary) -> Pick:
             else "1 case has no browser transcript — re-record it, or try server speech"
         )
         reason = (
-            f"{head} (cases {', '.join(summary.uncovered)}). A browser pick needs a transcript "
-            f"of every case with something to grade.{_written_info(written)}"
+            f"{rerun + ' ' if rerun else ''}{head} (cases {', '.join(summary.uncovered)}). A "
+            "browser pick needs a transcript of every case with something to grade."
+            f"{_written_info(written, server_speech=not rerun)}"
         )
         return Pick(None, reason)
 
@@ -465,6 +549,11 @@ def pick(summary: Summary) -> Pick:
         )
         return Pick(best.setting, reason)
 
+    if rerun:
+        whole = [r for r in browser if not r.incomplete()]
+        near = _nothing_passes(whole, BROWSER) if whole else ""
+        return Pick(None, f"{rerun}{near}{_written_info(written, server_speech=False)}")
+
     on_written = _cheapest_first(r for r in written if not r.problems())
     if on_written:
         model = on_written[0]
@@ -473,13 +562,12 @@ def pick(summary: Summary) -> Pick:
             "written text: the speech side is the problem, so try server speech with "
             f"{label(model.setting)} as the model setting (the cheapest passing on written text, "
             f"at {_cost(model)})."
-            f"{_nothing_passes(browser, BROWSER)}{_ineligible_note(browser, BROWSER)}"
+            f"{_nothing_passes(browser, BROWSER)}"
         )
         return Pick(None, reason)
     reason = (
         "Nothing passes on browser transcripts or on written text."
-        f"{_nothing_passes(browser, BROWSER)}{_ineligible_note(browser, BROWSER)}"
-        f"{_ineligible_note(written, WRITTEN)}"
+        f"{_nothing_passes(browser, BROWSER)}{_ineligible_note(written, WRITTEN)}"
     )
     return Pick(None, reason)
 
@@ -540,6 +628,28 @@ def _header(results: Mapping[str, Any]) -> list[str]:
         ]
     regraded = results.get("regraded")
     if isinstance(regraded, Mapping):
+        added = [_code(c) for c in regraded.get("added") or []]
+        unmeasured = set(_unmeasured(results))
+        if added:
+            graded = [c for c in added if c in unmeasured]
+            lines += [
+                f"> **Cases added since the run**: {', '.join(added)}. "
+                + (
+                    f"{_cases(graded).capitalize()} {'has' if len(graded) == 1 else 'have'} "
+                    f"something to grade and {'was' if len(graded) == 1 else 'were'} never "
+                    "measured, so no setting is eligible for the pick: re-run."
+                    if graded
+                    else "None of them has anything to grade."
+                ),
+                "",
+            ]
+        removed = [_code(c) for c in regraded.get("removed") or []]
+        if removed:
+            lines += [
+                f"> **Cases removed since the run**: {', '.join(removed)} (no longer in the cases "
+                "file).",
+                "",
+            ]
         changed = [str(c) for c in regraded.get("inputs_changed") or []]
         if changed:
             lines += [
@@ -589,6 +699,8 @@ METHOD = [
     "(also model errors).",
     "- A browser pick needs a browser transcript of every case with something to grade. A failing "
     "browser case shows its browser CER: a high one points at speech, not at the model.",
+    "- A run that planned browser extraction is never picked on written text alone; a setting "
+    "with turns not run (against the plan, or graded cases added since the run) is not eligible.",
     "",
 ]
 
@@ -652,9 +764,13 @@ def _failing_line(f: FailingCase) -> str:
             ("invented", f.invented),
             ("overwritten", f.overwritten),
             ("wrong", f.wrong),
+            ("reply did not ask", f.reply_not_asked),
+            ("reply asked when it shouldn't", f.reply_asked_wrongly),
         )
         if names
     ]
+    if f.reply_failed and not (f.reply_not_asked or f.reply_asked_wrongly):
+        parts.append("reply did not ask / asked when it shouldn't")  # an older grade: no names
     return f"- {case}: {'; '.join(parts)}"
 
 

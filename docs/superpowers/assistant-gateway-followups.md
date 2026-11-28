@@ -218,6 +218,9 @@ money and uses the owner's voice.
     on written text. A planned setting and source with no rows shows "planned but not run — re-run".
   - A graded case added to `cases.yaml` after the run is unmeasured. `regrade` names it, and it
     counts as a turn not run for every setting.
+  - A passing setting is held (no pick) while a cheaper setting is incomplete: a lower measured
+    cost, or earlier in matrix order when it has none. Incomplete dearer settings don't hold it.
+    This applies on browser rows and to the written-only pick.
   - While browser rows are incomplete and nothing passes, the reason leads with the re-run.
     Server-speech advice needs a complete browser comparison that fails on quality.
   - Cost if wrong: a re-run, or re-recording a few cases.

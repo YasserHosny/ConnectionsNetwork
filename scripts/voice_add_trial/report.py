@@ -27,7 +27,10 @@ How the numbers are made:
 
 The pick: the cheapest setting (mean cost per case on browser rows) with invented = 0,
 overwritten = 0 and field accuracy >= 90% on browser rows; ties go to the lower effort, then the
-model id. Only when every case with graded items (`cases_with_items`) has a browser transcript:
+model id. It is held (no choice, "re-run before choosing") while an incomplete setting ranks
+cheaper than it (a lower measured cost, or earlier in matrix order without one): that setting
+might have passed. Incomplete settings dearer than the pick do not hold it. Only when every
+case with graded items (`cases_with_items`) has a browser transcript:
 otherwise there is no browser pick, and the written rows are shown as information only. While a
 browser row is incomplete (infra errors, turns not run) and nothing passes, the reason leads with
 the re-run. Only a whole browser comparison where nothing passes, with something passing on
@@ -483,6 +486,32 @@ def _written_info(written: Sequence[ExtractionRow], *, server_speech: bool = Tru
     )
 
 
+def _cheaper_incomplete(rows: Sequence[ExtractionRow], best: ExtractionRow) -> ExtractionRow | None:
+    """The first incomplete row that ranks cheaper than `best`: it might have been the pick.
+
+    Cheaper is a lower measured cost per case when both have one, otherwise earlier in matrix
+    order (`rows` come in that order; run.py runs the matrix cheapest first).
+    """
+    order = {r.setting: i for i, r in enumerate(rows)}
+    for r in rows:
+        if r is best or r.incomplete() is None:
+            continue
+        if r.cost_per_case is not None and best.cost_per_case is not None:
+            cheaper = r.cost_per_case < best.cost_per_case
+        else:
+            cheaper = order[r.setting] < order[best.setting]
+        if cheaper:
+            return r
+    return None
+
+
+def _held(best: ExtractionRow, cheaper: ExtractionRow, on: str) -> str:
+    return (
+        f"{label(best.setting)} passes{on}, but the cheaper {label(cheaper.setting)} was not "
+        "measured whole — re-run before choosing."
+    )
+
+
 def pick(summary: Summary) -> Pick:
     """The cheapest passing setting on browser rows (see the module docstring), and why."""
     rows = list(summary.extraction.values())
@@ -497,6 +526,12 @@ def pick(summary: Summary) -> Pick:
             "written text only, which measures the model but not speech."
         )
         passing = _cheapest_first(r for r in written if not r.problems())
+        if passing and (cheaper := _cheaper_incomplete(written, passing[0])) is not None:
+            reason = (
+                f"{note} {_held(passing[0], cheaper, ' on written text')}"
+                f"{_ineligible_note(written, WRITTEN)}"
+            )
+            return Pick(None, reason)
         if passing:
             best = passing[0]
             reason = (
@@ -540,6 +575,9 @@ def pick(summary: Summary) -> Pick:
         return Pick(None, reason)
 
     passing = _cheapest_first(r for r in browser if not r.problems())
+    if passing and (cheaper := _cheaper_incomplete(browser, passing[0])) is not None:
+        # A cheaper setting was not measured whole: it might pass, so there is no pick yet.
+        return Pick(None, f"{rerun} {_held(passing[0], cheaper, '')}")
     if passing:
         best = passing[0]
         reason = (

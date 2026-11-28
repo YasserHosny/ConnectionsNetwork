@@ -290,8 +290,52 @@ def test_infra_errors_make_a_setting_ineligible() -> None:
             )
         )
     )
-    assert p.choice == ("claude-sonnet-5-5", "low")
+    # The cheaper haiku was not measured whole: it might have been the pick, so hold it.
+    assert p.choice is None
     assert "incomplete: 2 infra errors — re-run" in p.reason
+    assert (
+        "claude-sonnet-5-5 / low passes, but the cheaper claude-haiku-4-5 (no effort) was not "
+        "measured whole — re-run before choosing"
+    ) in p.reason
+
+
+def test_a_more_expensive_incomplete_setting_does_not_hold_the_pick() -> None:
+    p = pick(
+        summarise(
+            results_where(
+                haiku=dict(),
+                sonnet_low=dict(cost="0.004", browser=dict(infra_errors=2)),
+            )
+        )
+    )
+    assert p.choice == ("claude-haiku-4-5", None)
+    assert "claude-sonnet-5-5 / low (incomplete: 2 infra errors — re-run)" in p.reason
+
+
+def test_an_unmeasured_cheaper_setting_holds_the_pick_by_matrix_order() -> None:
+    # haiku's browser rows never ran (no cost to compare): it comes first in the matrix.
+    doc = results_where(haiku=dict(sources=("written",)), sonnet_low=dict(cost="0.004"))
+    p = pick(summarise(doc))
+    assert p.choice is None
+    assert "the cheaper claude-haiku-4-5 (no effort) was not measured whole" in p.reason
+
+
+def test_the_written_only_pick_holds_for_a_cheaper_incomplete_setting() -> None:
+    rows = [
+        *setting_rows("haiku", sources=("written",), infra_errors=1),
+        *setting_rows("sonnet_low", sources=("written",), cost="0.004"),
+    ]
+    p = pick(summarise(results_doc(rows, sources=("written",))))
+    assert p.choice is None and "no recordings" in p.reason.lower()
+    assert "the cheaper claude-haiku-4-5 (no effort) was not measured whole" in p.reason
+    rows = [
+        *setting_rows("haiku", sources=("written",)),
+        *setting_rows("sonnet_low", sources=("written",), cost="0.004", infra_errors=1),
+    ]
+    assert pick(summarise(results_doc(rows, sources=("written",)))).choice == (
+        "claude-haiku-4-5",
+        None,
+    )
 
 
 def test_infra_errors_alone_never_give_a_pick() -> None:
@@ -376,8 +420,8 @@ def test_a_setting_with_turns_not_run_is_ineligible() -> None:
     ]
     doc["incomplete"] = True
     p = pick(summarise(doc))
-    assert p.choice == ("claude-sonnet-5-5", "low")
-    assert "1 turn not run" in p.reason
+    assert p.choice is None  # the cheaper haiku is incomplete
+    assert "1 turn not run" in p.reason and "the cheaper claude-haiku-4-5" in p.reason
 
 
 def test_speech_rows_per_provider_and_the_browser_row() -> None:

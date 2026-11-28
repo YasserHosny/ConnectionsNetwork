@@ -280,7 +280,9 @@ error codes only: never what you said and never what a model answered.
   run — re-run" means the run stopped before that setting's first browser call: the written
   result alone is never the pick of a run that planned browser transcripts. While anything is
   incomplete and nothing passes, the reason starts with "The browser comparison is incomplete —
-  re-run": re-run before thinking about server speech. The $5 cap is monthly and
+  re-run": re-run before thinking about server speech. A passing setting is not picked while a
+cheaper one is incomplete ("… passes, but the cheaper … was not measured whole — re-run before
+choosing"): the cheaper one might have passed. The $5 cap is monthly and
   already partly spent: either raise `connections-trial` `monthly_cap_usd` in `local.yaml` (placeholder
   value; restart the gateway, step 3) or start from a fresh ledger: `docker rm -f ag-trial-pg`, step 1
   again, then **restart the gateway** (`kill %1`, step 3), since it holds a connection to the old

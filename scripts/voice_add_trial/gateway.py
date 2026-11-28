@@ -1,7 +1,8 @@
 """A small HTTP client for the Assistant Gateway's trial calls (spec 6.2). HTTP only: it never
 imports the gateway.
 
-- `POST /v1/llm/messages` (JSON) -> `{output, model, usage, cost_usd, budget}`;
+- `POST /v1/llm/messages` (JSON) -> `{output, model, usage, cost_usd, budget}` (the client keeps
+  `usage.output_tokens`);
 - `POST /v1/speech/transcribe` (multipart) ->
   `{text, duration_seconds, provider, cost_usd, budget}`;
 - `GET /v1/usage?period=YYYY-MM`.
@@ -54,6 +55,7 @@ class CallResult:
     cost_usd: Decimal
     latency_s: float
     error: str | None
+    output_tokens: int | None = None  # the gateway's usage.output_tokens (thinking included)
 
 
 @dataclass(frozen=True)
@@ -184,7 +186,15 @@ class GatewayClient:
         if answer.error is None and answer.body is not None:
             got = answer.body
             if "output" in got and isinstance(got.get("cost_usd"), int | float):
-                return CallResult(got["output"], _usd(got["cost_usd"]), answer.latency_s, None)
+                usage = got.get("usage")
+                tokens = usage.get("output_tokens") if isinstance(usage, dict) else None
+                return CallResult(
+                    got["output"],
+                    _usd(got["cost_usd"]),
+                    answer.latency_s,
+                    None,
+                    tokens if isinstance(tokens, int) and not isinstance(tokens, bool) else None,
+                )
             answer = _Answer(None, answer.latency_s, BAD_RESPONSE)
         return CallResult(None, Decimal(0), answer.latency_s, answer.error)
 

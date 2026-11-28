@@ -15,14 +15,25 @@ exits 0. With `--yes`, in order:
    the cases' written sentences.
 Settings run cheapest first. `results.json` is rewritten (atomically) after every call, so a
 crash loses nothing; a `--yes` run refuses to replace an existing one without `--overwrite`. When
-the budget runs out, or three calls in a row find the gateway unreachable, the run stops, is
-marked `incomplete`, and still writes its results and report.
+the budget runs out, three calls in a row find the gateway unreachable, or five calls in a row get
+the same infra error code (`provider_unavailable` when the gateway has no provider key, say), the
+run stops, is marked `incomplete` (with the reason in `stopped`), and still writes its results and
+report.
 
 Every extraction row carries its turn's `fields_total` and `required_total` (for an error row,
 from grading an empty draft; its `grade` stays null), so the report can count a model failure as
 a failed turn. Every error row has `failure`: "model" when the model's answer was unusable (the
-gateway's `provider_bad_output` / `provider_refused`, which it bills, so `billed` is "unknown" and
-`cost_usd` "0" understates the spend: the final `usage` block is the true total), else "infra".
+gateway's `provider_bad_output` / `provider_truncated` / `provider_refused`, which it bills, so
+`billed` is "unknown" and `cost_usd` "0" understates the spend: the final `usage` block is the true
+total), else "infra". `truncated` is true when the answer was cut off at the output cap, and
+`output_tokens` is what a successful call used (thinking included).
+
+So that `regrade.py` can grade the same answers again after a change to the cases or the grader,
+with no new calls, every row also keeps the parsed answer (`draft`: changes, reply, declined,
+new_skills, dropped; null on an error row), the form and declined set the turn started from
+(`start`, `start_declined`) and `input_sha256`, a hash of what the model was given. results.json
+therefore holds what the models answered: it stays on this machine (`out/` is gitignored), and
+report.md never prints it.
 
 Exit codes: 0 done (or planned), 1 stopped early (`incomplete`), 2 cannot run (no key, a bad
 bundle, results.json already there, the gateway unreachable or refusing the key on the first
@@ -69,8 +80,11 @@ from scripts.voice_add_trial.grade import cer, grade_turn
 
 KEY_ENV = "AG_TRIAL_KEY"
 # Gateway codes for a call the model answered unusably. The gateway settles these with real cost.
-MODEL_FAILURES = frozenset({"provider_bad_output", "provider_refused"})
+TRUNCATED = "provider_truncated"  # cut off at max_output_tokens, thinking included
+MODEL_FAILURES = frozenset({"provider_bad_output", TRUNCATED, "provider_refused"})
 MAX_UNREACHABLE_IN_A_ROW = 3
+MAX_SAME_ERROR_IN_A_ROW = 5  # one infra code, again and again: something to fix before paying on
+GATEWAY_LOG = "scripts/voice_add_trial/out/gateway.log"
 DEFAULT_GATEWAY = "http://127.0.0.1:8100"
 OUT_DIR = Path(__file__).with_name("out")
 TIMEZONE = ZoneInfo("Africa/Cairo")  # the trial app's timezone: its months are Cairo months
@@ -105,9 +119,10 @@ PRICES: dict[str, Price] = {
 assert {model for model, _ in MATRIX.values()} <= set(PRICES), "every matrix model needs a price"
 
 # The worst case of one LLM call: every input byte a token, plus headroom for the request's
-# framing, all at the dearest input rate, plus the eval use case's max_output_tokens.
+# framing, all at the dearest input rate, plus the eval use case's max_output_tokens (local.yaml;
+# thinking shares it, so it is twice person_add's until the trial shows what a call uses).
 EXTRA_INPUT_TOKENS = 4096
-MAX_OUTPUT_TOKENS = 2000
+MAX_OUTPUT_TOKENS = 4000
 # Speech prices are the owner's to check (spec 3); this matches local.yaml's placeholder.
 SPEECH_PLACEHOLDER_PER_MINUTE = Decimal("0.006")
 MAX_AUDIO_SECONDS = 60  # the eval use case's max_audio_seconds
@@ -125,7 +140,7 @@ PROMPT_SHA256 = hashlib.sha256(
 
 
 def call_worst_case(price: Price, input_bytes: int) -> Decimal:
-    """The most one call can cost: (bytes + 4096) at the dearest input rate + 2000 output."""
+    """The most one call can cost: (bytes + 4096) at the dearest input rate + the output cap."""
     dearest = max(price.input, price.cache_write, price.cache_read)
     tokens_in = Decimal(input_bytes + EXTRA_INPUT_TOKENS)
     return (tokens_in * dearest + Decimal(MAX_OUTPUT_TOKENS) * price.output) / _MILLION
@@ -143,6 +158,30 @@ def call_expected(price: Price, system_bytes: int, rest_bytes: int, *, first: bo
 
 def round_up_cents(amount: Decimal) -> Decimal:
     return amount.quantize(_CENT, rounding=ROUND_CEILING)
+
+
+def input_sha256(context: str, messages: Sequence[Mapping[str, str]], source: str) -> str:
+    """A hash of what the model was given for a turn (the system prompt is `prompt_sha256`).
+
+    A browser transcript is left out (only the bundle has it), so regrade.py can rebuild the hash
+    from the cases alone.
+    """
+    utterance = messages[-1]["content"] if source == WRITTEN else None
+    doc = {"context": context, "history": list(messages[:-1]), "utterance": utterance}
+    return hashlib.sha256(
+        json.dumps(doc, ensure_ascii=False, sort_keys=True).encode("utf-8")
+    ).hexdigest()
+
+
+def cases_with_items(cases: TrialCases) -> list[str]:
+    """The cases with at least one graded item: the ones a browser pick needs transcripts of."""
+    out = []
+    for case in cases.cases:
+        start, declined, _ = start_state(cases, case)
+        empty = grade_turn(case, start, Draft(), cases.vocabulary, start_declined=declined)
+        if empty.fields_total:
+            out.append(case.id)
+    return out
 
 
 # --- the plan -------------------------------------------------------------------------------------
@@ -174,6 +213,9 @@ class Job:
         """Everything sent but the (cached) system prompt."""
         parts = [self.context, *(m["content"] for m in self.messages), json.dumps(OUTPUT_SCHEMA)]
         return sum(len(p.encode("utf-8")) for p in parts)
+
+    def input_sha256(self) -> str:
+        return input_sha256(self.context, self.messages, self.source)
 
 
 def _matrix(value: str) -> list[Setting]:
@@ -269,16 +311,37 @@ def _print_plan(jobs: Sequence[Job], audios: int, providers: Sequence[str]) -> N
 # --- the run --------------------------------------------------------------------------------------
 
 
-def _write(results: Mapping[str, Any], out_dir: Path) -> None:
-    """Replace results.json in one step, so a crash leaves the previous complete file."""
-    out_dir.mkdir(parents=True, exist_ok=True)
-    tmp = out_dir / "results.json.tmp"
+def save_results(results: Mapping[str, Any], path: Path) -> None:
+    """Replace `path` in one step, so a crash leaves the previous complete file."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
     tmp.write_text(json.dumps(results, ensure_ascii=False, indent=1), encoding="utf-8")
-    os.replace(tmp, out_dir / "results.json")
+    os.replace(tmp, path)
+
+
+def _write(results: Mapping[str, Any], out_dir: Path) -> None:
+    save_results(results, out_dir / "results.json")
 
 
 class _GatewayGone(Exception):
     """Several calls in a row found the gateway unreachable."""
+
+
+class _SameError(Exception):
+    """Several calls in a row got the same infra error code."""
+
+    def __init__(self, code: str) -> None:
+        super().__init__(code)
+        self.code = code
+
+
+def _same_error_hint(code: str) -> str:
+    if code == "provider_unavailable":
+        return (
+            "the gateway cannot reach the provider: check that it was started with "
+            f"ANTHROPIC_API_KEY (OPENAI_API_KEY for --speech openai), and read {GATEWAY_LOG}"
+        )
+    return f"read {GATEWAY_LOG}"
 
 
 def _failure(error: str | None) -> dict[str, str | None]:
@@ -352,7 +415,9 @@ def main(
         "sources": [WRITTEN, BROWSER] if any(j.source == BROWSER for j in jobs) else [WRITTEN],
         "speech_providers": args.speech,
         "incomplete": False,
+        "stopped": None,
         "missing_transcripts": [c.id for c in cases.cases if transcripts.get(c.id) is None],
+        "cases_with_items": cases_with_items(cases),
         "extraction": [],
         "speech": [],
         "browser_speech": [
@@ -365,13 +430,18 @@ def main(
 
     client = GatewayClient(args.gateway, key, transport, clock=clock, sleep=sleep)
     first = True
-    unreachable_in_a_row = 0
+    streak: tuple[str | None, int] = (None, 0)  # the last infra error code, and how often in a row
 
     def count(error: str | None) -> None:
-        nonlocal unreachable_in_a_row
-        unreachable_in_a_row = unreachable_in_a_row + 1 if error == UNREACHABLE else 0
-        if unreachable_in_a_row >= MAX_UNREACHABLE_IN_A_ROW:
+        nonlocal streak
+        if error is None or error in MODEL_FAILURES:
+            streak = (None, 0)
+            return
+        streak = (error, streak[1] + 1 if streak[0] == error else 1)
+        if error == UNREACHABLE and streak[1] >= MAX_UNREACHABLE_IN_A_ROW:
             raise _GatewayGone
+        if streak[1] >= MAX_SAME_ERROR_IN_A_ROW:
+            raise _SameError(error)
 
     try:
         try:
@@ -410,12 +480,9 @@ def main(
                 # A failed call is graded as an empty draft, for the turn's totals only: the report
                 # counts a model failure as a failed turn, so it needs what the turn was worth.
                 ok = answer.error is None
+                draft = parse_draft(answer.output, cases.vocabulary) if ok else Draft()
                 graded = grade_turn(
-                    job.case,
-                    job.start,
-                    parse_draft(answer.output, cases.vocabulary) if ok else Draft(),
-                    cases.vocabulary,
-                    start_declined=job.declined,
+                    job.case, job.start, draft, cases.vocabulary, start_declined=job.declined
                 )
                 results["extraction"].append(
                     {
@@ -428,19 +495,36 @@ def main(
                         "required_total": graded.required_total,
                         "cost_usd": str(answer.cost_usd),
                         "latency_s": answer.latency_s,
+                        "output_tokens": answer.output_tokens if ok else None,
+                        "truncated": answer.error == TRUNCATED,
                         "error": answer.error,
                         **_failure(answer.error),
+                        # For regrade.py; report.md never prints these.
+                        "draft": asdict(draft) if ok else None,
+                        "start": job.start.model_dump(mode="json"),
+                        "start_declined": list(job.declined),
+                        "input_sha256": job.input_sha256(),
                     }
                 )
                 _write(results, args.out)
                 count(answer.error)
         except BudgetExhausted:
             results["incomplete"] = True
+            results["stopped"] = {"reason": "budget_exhausted"}
             print("The trial budget is used up: the run stopped early.", file=sys.stderr)
         except _GatewayGone:
             results["incomplete"] = True
+            results["stopped"] = {"reason": UNREACHABLE}
             print(
                 f"The gateway at {args.gateway} stopped answering: the run stopped early.",
+                file=sys.stderr,
+            )
+        except _SameError as same:
+            results["incomplete"] = True
+            results["stopped"] = {"reason": "repeated_error", "code": same.code}
+            print(
+                f"The gateway answered {same.code} {MAX_SAME_ERROR_IN_A_ROW} times in a row: the "
+                f"run stopped early. Fix it before re-running: {_same_error_hint(same.code)}.",
                 file=sys.stderr,
             )
         results["usage"] = client.usage(datetime.now(TIMEZONE).strftime("%Y-%m"))

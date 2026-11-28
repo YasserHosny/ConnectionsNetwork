@@ -28,6 +28,7 @@ from scripts.voice_add_trial.gateway import BudgetExhausted, CallResult, Gateway
 from scripts.voice_add_trial.grade import TurnGrade, cer
 from scripts.voice_add_trial.run import (
     DEFAULT_MATRIX,
+    MAX_OUTPUT_TOKENS,
     PRICES,
     call_expected,
     call_worst_case,
@@ -76,6 +77,8 @@ class FakeGateway:
         self.crash_after: int | None = None  # LLM calls answered before the handler raises
         self.unreachable = False
         self.unreachable_after: int | None = None  # requests answered before it goes away
+        self.output: object = GOOD_OUTPUT  # what every successful LLM call answers
+        self.output_tokens = 5
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         request.read()
@@ -121,11 +124,11 @@ class FakeGateway:
         return httpx.Response(
             200,
             json={
-                "output": GOOD_OUTPUT,
+                "output": self.output,
                 "model": body["model"],
                 "usage": {
                     "input_tokens": 10,
-                    "output_tokens": 5,
+                    "output_tokens": self.output_tokens,
                     "cache_read_input_tokens": 0,
                     "cache_creation_input_tokens": 0,
                 },
@@ -259,10 +262,17 @@ def test_settings_run_cheapest_first(run: Runner, fake: FakeGateway) -> None:
 
 
 def test_worst_case_per_call() -> None:
-    # (904 + 4096) tokens x the cache-write price $1.25/M + 2000 x $5/M
-    assert call_worst_case(PRICES["claude-haiku-4-5"], 904) == Decimal("0.01625")
+    # (904 + 4096) tokens x the cache-write price $1.25/M + 4000 x $5/M
+    assert call_worst_case(PRICES["claude-haiku-4-5"], 904) == Decimal("0.02625")
     assert round_up_cents(Decimal("0.0101")) == Decimal("0.02")
     assert round_up_cents(Decimal("0.02")) == Decimal("0.02")
+
+
+def test_the_output_cap_matches_the_eval_use_case_and_leaves_room_for_thinking() -> None:
+    config = Path(__file__).parents[3] / "apps/assistant-gateway/config/local.yaml"
+    doc = yaml.safe_load(config.read_text(encoding="utf-8"))
+    eval_case = doc["apps"]["connections-trial"]["use_cases"]["eval"]
+    assert eval_case["max_output_tokens"] == MAX_OUTPUT_TOKENS == 4000
 
 
 def test_the_matrix_names(run: Runner, fake: FakeGateway) -> None:
@@ -356,6 +366,7 @@ def test_rows_hold_the_grade_as_a_dict_and_costs_as_strings(run: Runner) -> None
     ("status", "code", "tags"),
     [
         (502, "provider_bad_output", {"failure": "model", "billed": "unknown"}),
+        (502, "provider_truncated", {"failure": "model", "billed": "unknown"}),
         (502, "provider_refused", {"failure": "model", "billed": "unknown"}),
         (502, "provider_unavailable", {"failure": "infra"}),
         (422, "model_not_allowed", {"failure": "infra"}),
@@ -370,6 +381,105 @@ def test_error_rows_say_whether_the_model_or_the_infrastructure_failed(
     for row in r["extraction"]:
         assert {k: row[k] for k in ("failure", "billed") if k in row} == tags
         assert row["cost_usd"] == "0" and row["grade"] is None
+
+
+def test_rows_hold_the_parsed_draft_for_regrading(run: Runner, fake: FakeGateway) -> None:
+    fake.output = {
+        "changes": {"nameAr": "كريم", "skills": [{"label": "باك إند", "category": "technical"}]}
+        | {"bogus": 1},
+        "reply": "  تمام.  ",
+        "declined": ["profession"],
+    }
+    _, r = run("--yes")
+    assert r is not None
+    draft = r["extraction"][0]["draft"]
+    assert draft == {
+        "changes": {
+            "nameAr": "كريم",
+            "skills": [{"label": "باك إند", "category": "technical", "level": None}],
+        },
+        "reply": "تمام.",
+        "declined": ["profession"],
+        "new_skills": ["باك إند"],
+        "dropped": ["bogus"],
+    }
+
+
+def test_error_rows_hold_no_draft(run: Runner, fake: FakeGateway) -> None:
+    fake.llm_error = (502, "provider_bad_output")
+    _, r = run("--yes")
+    assert r is not None and all(row["draft"] is None for row in r["extraction"])
+
+
+def test_rows_hold_the_start_the_turn_was_graded_from(run: Runner) -> None:
+    _, r = run("--yes")
+    assert r is not None
+    by_case = {c.id: c for c in CASES.cases}
+    for row in r["extraction"]:
+        start, declined, _ = start_state(CASES, by_case[row["case_id"]])
+        assert row["start"] == start.model_dump(mode="json")
+        assert row["start_declined"] == declined
+        assert re.fullmatch(r"[0-9a-f]{64}", row["input_sha256"])
+    two = [row for row in r["extraction"] if row["case_id"] == "2"][0]
+    assert two["start"]["nameAr"] == "أحمد سمير"  # case 2 starts from case 1's end state
+
+
+def test_rows_record_output_tokens_and_truncation(run: Runner, fake: FakeGateway) -> None:
+    fake.output_tokens = 1234
+    _, r = run("--yes")
+    assert r is not None
+    rows = r["extraction"]
+    assert all(row["output_tokens"] == 1234 and row["truncated"] is False for row in rows)
+    fake.llm_error = (502, "provider_truncated")
+    _, r = run("--yes", "--overwrite")
+    assert r is not None
+    for row in r["extraction"]:
+        assert row["truncated"] is True and row["output_tokens"] is None
+        assert row["failure"] == "model"
+
+
+def test_results_name_the_cases_with_graded_items(run: Runner) -> None:
+    _, r = run("--yes")
+    assert r is not None
+    expected = [c.id for c in CASES.cases if empty_draft_totals(c)[0] > 0]
+    assert r["cases_with_items"] == expected
+    assert "16" not in expected and "1" in expected
+
+
+def test_five_identical_infra_errors_in_a_row_stop_the_run(
+    capsys: pytest.CaptureFixture[str], run: Runner, fake: FakeGateway, tmp_path: Path
+) -> None:
+    fake.llm_error = (502, "provider_unavailable")  # e.g. the gateway has no Anthropic key
+    code, r = run("--yes")
+    err = capsys.readouterr().err
+    assert code == 1 and r is not None and r["incomplete"]
+    assert [e["error"] for e in r["extraction"]] == ["provider_unavailable"] * 5
+    assert r["stopped"] == {"reason": "repeated_error", "code": "provider_unavailable"}
+    assert "provider_unavailable" in err and "gateway.log" in err
+    assert (tmp_path / "report.md").exists()
+
+
+def test_different_infra_codes_or_model_failures_do_not_stop_the_run(
+    clock: FakeClock, tmp_path: Path
+) -> None:
+    calls = {"n": 0}
+    codes = ("provider_unavailable", "provider_unavailable", "provider_bad_output")
+
+    def mixed(request: httpx.Request) -> httpx.Response:
+        if request.url.path != "/v1/llm/messages":
+            return httpx.Response(200, json={"settled_usd": 0})
+        calls["n"] += 1
+        return envelope(502, codes[calls["n"] % len(codes)])
+
+    code = main(
+        ["--yes", "--out", str(tmp_path), "--matrix", "haiku"],
+        transport=httpx.MockTransport(mixed),
+        clock=clock,
+        sleep=clock.sleep,
+        environ={"AG_TRIAL_KEY": TRIAL_KEY},
+    )
+    r = json.loads((tmp_path / "results.json").read_text(encoding="utf-8"))
+    assert code == 0 and not r["incomplete"] and len(r["extraction"]) == len(CASES.cases)
 
 
 def empty_draft_totals(case: TurnCase) -> tuple[int, int]:

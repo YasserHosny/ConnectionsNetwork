@@ -204,7 +204,8 @@ def _output_problem(result: LlmResult, *, expect_json: bool) -> tuple[str, str] 
     if result.stop_reason == "refusal":
         return "The model declined to answer.", "provider_refused"
     if result.stop_reason == "max_tokens":
-        return "The answer was cut off.", "provider_bad_output"
+        # Its own code: the use case's max_output_tokens (thinking included) was too small.
+        return "The answer was cut off at the output limit.", "provider_truncated"
     if expect_json:
         try:
             json.loads(result.text)

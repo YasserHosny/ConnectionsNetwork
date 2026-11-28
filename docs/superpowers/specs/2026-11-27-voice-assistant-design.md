@@ -247,7 +247,8 @@ opaque string up to 128 characters). An unknown use case gets 422. Error bodies 
   way.
 - **Caching.** The gateway marks `system` for prompt caching.
 - **Output.** With `output_schema`, the gateway uses structured outputs, and returns the parsed
-  JSON or `502 provider_bad_output`.
+  JSON or `502 provider_bad_output`. An answer cut off at `max_output_tokens` (thinking included),
+  with or without a schema, is `502 provider_truncated`. Both are still settled.
 - **Response:**
 
   ```json

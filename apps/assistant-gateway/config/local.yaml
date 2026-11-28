@@ -42,5 +42,5 @@ apps:
       eval:
         model: per-request                     # the trial may name any priced model
         speech: {mode: server, provider: per-request}
-        max_output_tokens: 2000
+        max_output_tokens: 4000                # thinking shares it; the trial reports the most used
         max_audio_seconds: 60

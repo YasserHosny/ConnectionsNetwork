@@ -163,28 +163,36 @@ def test_refusal_is_settled_and_502(auth: dict[str, str], conn: psycopg.Connecti
 
 
 @pytest.mark.parametrize(
-    "result",
+    ("result", "code"),
     [
-        LlmResult('{"ok":tr', Usage(100, 2000), "max_tokens", "claude-haiku-4-5"),
-        LlmResult("not json at all", Usage(100, 10), "end_turn", "claude-haiku-4-5"),
+        # Cut off at max_output_tokens (thinking included): its own code, so a caller can tell
+        # an output cap that is too small from an answer that is broken.
+        (
+            LlmResult('{"ok":tr', Usage(100, 2000), "max_tokens", "claude-haiku-4-5"),
+            "provider_truncated",
+        ),
+        (
+            LlmResult("not json at all", Usage(100, 10), "end_turn", "claude-haiku-4-5"),
+            "provider_bad_output",
+        ),
     ],
     ids=["max_tokens", "invalid_json"],
 )
 def test_bad_output_is_settled_and_502(
-    auth: dict[str, str], conn: psycopg.Connection[Any], result: LlmResult
+    auth: dict[str, str], conn: psycopg.Connection[Any], result: LlmResult, code: str
 ) -> None:
     r = post_llm(FakeLlm(result), auth)
     assert r.status_code == 502
-    assert r.json()["code"] == "provider_bad_output"
+    assert r.json()["code"] == code
     ((status, actual),) = ledger_rows(conn)
     assert status == "settled" and actual > 0
 
 
-def test_max_tokens_without_a_schema_is_bad_output_too(auth: dict[str, str]) -> None:
+def test_max_tokens_without_a_schema_is_truncated_too(auth: dict[str, str]) -> None:
     cut = LlmResult("half a sen", Usage(100, 2000), "max_tokens", "claude-haiku-4-5")
     r = post_llm(FakeLlm(cut), auth, output_schema=None)
     assert r.status_code == 502
-    assert r.json()["code"] == "provider_bad_output"
+    assert r.json()["code"] == "provider_truncated"
 
 
 def test_model_override_only_for_per_request_use_case(

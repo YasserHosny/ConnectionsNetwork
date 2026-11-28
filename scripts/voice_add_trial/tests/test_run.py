@@ -372,6 +372,36 @@ def test_error_rows_say_whether_the_model_or_the_infrastructure_failed(
         assert row["cost_usd"] == "0" and row["grade"] is None
 
 
+def empty_draft_totals(case: TurnCase) -> tuple[int, int]:
+    start, declined, _ = start_state(CASES, case)
+    g = run_module.grade_turn(case, start, Draft(), CASES.vocabulary, start_declined=declined)
+    return g.fields_total, g.required_total
+
+
+def test_every_row_carries_its_turn_totals(run: Runner) -> None:
+    _, r = run("--yes")
+    assert r is not None
+    for row in r["extraction"]:
+        assert (row["fields_total"], row["required_total"]) == (
+            row["grade"]["fields_total"],
+            row["grade"]["required_total"],
+        )
+
+
+def test_error_rows_carry_the_totals_of_the_turn_they_failed(
+    run: Runner, fake: FakeGateway
+) -> None:
+    fake.llm_error = (502, "provider_bad_output")
+    _, r = run("--yes")
+    assert r is not None
+    by_case = {c.id: c for c in CASES.cases}
+    for row in r["extraction"]:
+        assert row["grade"] is None
+        totals = (row["fields_total"], row["required_total"])
+        assert totals == empty_draft_totals(by_case[row["case_id"]])
+    assert sum(row["fields_total"] for row in r["extraction"]) > 0
+
+
 def test_good_rows_have_no_failure(run: Runner) -> None:
     _, r = run("--yes")
     assert r is not None

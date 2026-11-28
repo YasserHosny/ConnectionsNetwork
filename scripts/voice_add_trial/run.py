@@ -18,8 +18,10 @@ crash loses nothing; a `--yes` run refuses to replace an existing one without `-
 the budget runs out, or three calls in a row find the gateway unreachable, the run stops, is
 marked `incomplete`, and still writes its results and report.
 
-Every error row has `failure`: "model" when the model's answer was unusable (the gateway's
-`provider_bad_output` / `provider_refused`, which it bills, so `billed` is "unknown" and
+Every extraction row carries its turn's `fields_total` and `required_total` (for an error row,
+from grading an empty draft; its `grade` stays null), so the report can count a model failure as
+a failed turn. Every error row has `failure`: "model" when the model's answer was unusable (the
+gateway's `provider_bad_output` / `provider_refused`, which it bills, so `billed` is "unknown" and
 `cost_usd` "0" understates the spend: the final `usage` block is the true total), else "infra".
 
 Exit codes: 0 done (or planned), 1 stopped early (`incomplete`), 2 cannot run (no key, a bad
@@ -45,7 +47,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 import httpx
-from connections_api.modules.assistant.contract import parse_draft
+from connections_api.modules.assistant.contract import Draft, parse_draft
 from connections_api.modules.assistant.fields import FormState
 from connections_api.modules.assistant.prompt import (
     OUTPUT_SCHEMA,
@@ -405,25 +407,25 @@ def main(
                 if first and _first_call_failed(args.gateway, answer.error):
                     return 2
                 first = False
-                grade = None
-                if answer.error is None:
-                    draft = parse_draft(answer.output, cases.vocabulary)
-                    grade = asdict(
-                        grade_turn(
-                            job.case,
-                            job.start,
-                            draft,
-                            cases.vocabulary,
-                            start_declined=job.declined,
-                        )
-                    )
+                # A failed call is graded as an empty draft, for the turn's totals only: the report
+                # counts a model failure as a failed turn, so it needs what the turn was worth.
+                ok = answer.error is None
+                graded = grade_turn(
+                    job.case,
+                    job.start,
+                    parse_draft(answer.output, cases.vocabulary) if ok else Draft(),
+                    cases.vocabulary,
+                    start_declined=job.declined,
+                )
                 results["extraction"].append(
                     {
                         "case_id": job.case.id,
                         "model": job.setting.model,
                         "effort": job.setting.effort,
                         "source": job.source,
-                        "grade": grade,
+                        "grade": asdict(graded) if ok else None,
+                        "fields_total": graded.fields_total,
+                        "required_total": graded.required_total,
                         "cost_usd": str(answer.cost_usd),
                         "latency_s": answer.latency_s,
                         "error": answer.error,

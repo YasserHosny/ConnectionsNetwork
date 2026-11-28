@@ -102,6 +102,21 @@ def test_bare_linkedin_host_is_rewritten_to_https() -> None:
     ]
 
 
+@pytest.mark.parametrize("length", [492, 493, 500])
+def test_a_bare_url_that_no_longer_fits_once_rewritten_is_dropped(length: int) -> None:
+    # A bare host is stored with "https://" in front (8 more characters); the form's limit is 500.
+    url = "linkedin.com/in/" + "x" * (length - len("linkedin.com/in/"))
+    assert len(url) == length
+    d = parse_draft(out(socialLinks=[{"kind": "linkedin", "url": url}], city="x"), VOCAB)
+    if length + len("https://") <= 500:
+        assert d.changes["socialLinks"] == [{"kind": "linkedin", "url": "https://" + url}]
+        assert d.dropped == []
+    else:
+        assert "socialLinks" not in d.changes and d.dropped == ["socialLinks"]
+    assert d.changes["city"] == "x"
+    apply_changes(FormState(), d.changes)  # the kept end state always fits the form
+
+
 def test_null_is_kept_as_a_clear_for_every_field() -> None:
     d = parse_draft(out(city=None, strength=None, skills=None), VOCAB)
     assert d.changes == {"city": None, "strength": None, "skills": None}

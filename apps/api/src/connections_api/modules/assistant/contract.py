@@ -4,9 +4,11 @@
 dropped and reported by field name, never by value (a value may be personal data).
 
 Validation is per field, against the type and limits of that `FormState` field (which come from
-people/schemas.py). A list field is all-or-nothing: it is kept only when every item is valid,
-otherwise the whole field is dropped. `None` means "clear" and is allowed for every changeable
-field. `connectedToAdmin` is the user's to set, so it counts as an unknown field here.
+people/schemas.py). The value kept is the validated (possibly rewritten) one, and it is validated
+again, so whatever `parse_draft` keeps always fits the form. A list field is all-or-nothing: it is
+kept only when every item is valid, otherwise the whole field is dropped. `None` means "clear" and
+is allowed for every changeable field. `connectedToAdmin` is the user's to set, so it counts as an
+unknown field here.
 """
 
 from __future__ import annotations
@@ -94,14 +96,20 @@ def _parse_changes(
         if value is None:
             changes[name] = None
             continue
+        new: list[str] = []
         try:
             checked = adapter.dump_python(adapter.validate_python(value), mode="json")
+            if name == "skills":
+                checked, new = _resolve_skills(checked, vocabulary)
+            # Validation can rewrite a value (a bare host gets "https://" in front), so the value
+            # kept must pass again: a 500-character bare link is 508 once rewritten.
+            adapter.validate_python(checked)
         except (ValueError, TypeError):
             dropped.append(name)
             continue
-        if name == "skills":
-            checked, new_skills = _resolve_skills(checked, vocabulary)
         changes[name] = checked
+        if name == "skills":
+            new_skills = new
     return changes, new_skills, dropped
 
 

@@ -105,7 +105,20 @@ def regrade(results: dict[str, Any], cases: TrialCases) -> dict[str, Any]:
             kept += 1
             continue
         draft = _draft(stored) if answered and isinstance(stored, Mapping) else Draft()
-        graded = grade_turn(case, start, draft, cases.vocabulary, start_declined=declined)
+        try:
+            graded = grade_turn(case, start, draft, cases.vocabulary, start_declined=declined)
+        except Exception as e:  # noqa: BLE001 - a grader bug must not lose the stored answers
+            # As in run.py: the class name only, and the turn counts as a model failure.
+            row.update(grade=None, grade_error=type(e).__name__, failure="model")
+            try:
+                empty = grade_turn(case, start, Draft(), cases.vocabulary, start_declined=declined)
+            except Exception:  # noqa: BLE001
+                continue
+            row["fields_total"] = empty.fields_total
+            row["required_total"] = empty.required_total
+            continue
+        if row.pop("grade_error", None) is not None and answered:
+            row["failure"] = None
         row["grade"] = asdict(graded) if answered else None
         row["fields_total"] = graded.fields_total
         row["required_total"] = graded.required_total

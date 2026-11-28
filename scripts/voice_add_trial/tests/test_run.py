@@ -26,6 +26,7 @@ from scripts.voice_add_trial import run as run_module
 from scripts.voice_add_trial.cases import CASES_PATH, TurnCase, load_cases, start_state
 from scripts.voice_add_trial.gateway import BudgetExhausted, CallResult, GatewayClient
 from scripts.voice_add_trial.grade import TurnGrade, cer
+from scripts.voice_add_trial.report import summarise
 from scripts.voice_add_trial.run import (
     DEFAULT_MATRIX,
     MAX_OUTPUT_TOKENS,
@@ -805,3 +806,37 @@ def test_latency_is_measured_with_the_clock(clock: FakeClock) -> None:
     )
     result = complete(c)
     assert result.latency_s == 2.5 and result.cost_usd == Decimal("0.002")
+
+
+# --- review fixes ---------------------------------------------------------------------------------
+
+
+def test_a_grading_exception_keeps_the_paid_answer_and_the_row(
+    run: Runner, fake: FakeGateway, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake.output = {"changes": {"nameAr": "كريم"}, "reply": "تمام.", "declined": []}
+    real = run_module.grade_turn
+
+    def broken(
+        case: TurnCase, start: FormState, draft: Draft, vocabulary: Vocabulary, **kwargs: list[str]
+    ) -> TurnGrade:
+        if draft.changes:  # the model's answer; an empty draft (the turn's totals) still grades
+            raise KeyError("secret value from the answer")
+        return real(case, start, draft, vocabulary, **kwargs)
+
+    monkeypatch.setattr(run_module, "grade_turn", broken)
+    code, r = run("--yes")
+    assert code == 0 and r is not None and len(r["extraction"]) == len(CASES.cases)
+    by_case = {c.id: c for c in CASES.cases}
+    for row in r["extraction"]:
+        assert row["draft"]["changes"] == {"nameAr": "كريم"}  # the paid answer is kept
+        assert row["grade"] is None and row["error"] is None
+        assert row["grade_error"] == "KeyError" and row["failure"] == "model"
+        totals = (row["fields_total"], row["required_total"])
+        assert totals == empty_draft_totals(by_case[row["case_id"]])
+    text = (tmp_path / "results.json").read_text(encoding="utf-8")
+    assert "secret value" not in text
+    # The report counts each one as a failed turn of the model.
+    (written,) = summarise(r).extraction.values()
+    assert written.model_errors == len(CASES.cases) and written.fields_correct == 0
+    assert written.fields_total == sum(row["fields_total"] for row in r["extraction"])

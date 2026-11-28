@@ -26,7 +26,9 @@ a failed turn. Every error row has `failure`: "model" when the model's answer wa
 gateway's `provider_bad_output` / `provider_truncated` / `provider_refused`, which it bills, so
 `billed` is "unknown" and `cost_usd` "0" understates the spend: the final `usage` block is the true
 total), else "infra". `truncated` is true when the answer was cut off at the output cap, and
-`output_tokens` is what a successful call used (thinking included).
+`output_tokens` is what a successful call used (thinking included). A paid answer is never lost to
+the grader: when grading raises, the row keeps its `draft`, records `grade_error` (the exception's
+class name, never its message) and counts as a model failure.
 
 So that `regrade.py` can grade the same answers again after a change to the cases or the grader,
 with no new calls, every row also keeps the parsed answer (`draft`: changes, reply, declined,
@@ -74,9 +76,10 @@ from scripts.voice_add_trial.gateway import (
     UNAUTHENTICATED,
     UNREACHABLE,
     BudgetExhausted,
+    CallResult,
     GatewayClient,
 )
-from scripts.voice_add_trial.grade import cer, grade_turn
+from scripts.voice_add_trial.grade import TurnGrade, cer, grade_turn
 
 KEY_ENV = "AG_TRIAL_KEY"
 # Gateway codes for a call the model answered unusably. The gateway settles these with real cost.
@@ -365,6 +368,57 @@ def _first_call_failed(gateway: str, error: str | None) -> bool:
     return False
 
 
+def _grade(job: Job, draft: Draft, cases: TrialCases) -> TurnGrade:
+    return grade_turn(job.case, job.start, draft, cases.vocabulary, start_declined=job.declined)
+
+
+def _extraction_row(job: Job, answer: CallResult, cases: TrialCases) -> dict[str, Any]:
+    """One extraction row. The paid answer (`draft`) goes in before grading, and a grading
+    exception never loses it: the row records `grade_error` (the exception's class name, never
+    its message) and counts as a model failure, a failed turn."""
+    ok = answer.error is None
+    draft = parse_draft(answer.output, cases.vocabulary) if ok else Draft()
+    row: dict[str, Any] = {
+        "case_id": job.case.id,
+        "model": job.setting.model,
+        "effort": job.setting.effort,
+        "source": job.source,
+        "grade": None,
+        "fields_total": 0,
+        "required_total": 0,
+        "cost_usd": str(answer.cost_usd),
+        "latency_s": answer.latency_s,
+        "output_tokens": answer.output_tokens if ok else None,
+        "truncated": answer.error == TRUNCATED,
+        "error": answer.error,
+        **_failure(answer.error),
+        # For regrade.py; report.md never prints these.
+        "draft": asdict(draft) if ok else None,
+        "start": job.start.model_dump(mode="json"),
+        "start_declined": list(job.declined),
+        "input_sha256": job.input_sha256(),
+    }
+    try:
+        graded = _grade(job, draft, cases)
+    except Exception as e:  # noqa: BLE001 - any grader bug; the paid answer must survive it
+        row.update(grade_error=type(e).__name__, failure="model")
+        try:
+            # What the turn was worth, from an empty draft, so the failed turn counts in full.
+            graded = _grade(job, Draft(), cases)
+        except Exception:  # noqa: BLE001
+            return row
+        row.update(fields_total=graded.fields_total, required_total=graded.required_total)
+        return row
+    # A failed call is graded as an empty draft, for the turn's totals only: the report counts a
+    # model failure as a failed turn, so it needs what the turn was worth.
+    row.update(
+        grade=asdict(graded) if ok else None,
+        fields_total=graded.fields_total,
+        required_total=graded.required_total,
+    )
+    return row
+
+
 def main(
     argv: Sequence[str] | None = None,
     *,
@@ -477,35 +531,7 @@ def main(
                 if first and _first_call_failed(args.gateway, answer.error):
                     return 2
                 first = False
-                # A failed call is graded as an empty draft, for the turn's totals only: the report
-                # counts a model failure as a failed turn, so it needs what the turn was worth.
-                ok = answer.error is None
-                draft = parse_draft(answer.output, cases.vocabulary) if ok else Draft()
-                graded = grade_turn(
-                    job.case, job.start, draft, cases.vocabulary, start_declined=job.declined
-                )
-                results["extraction"].append(
-                    {
-                        "case_id": job.case.id,
-                        "model": job.setting.model,
-                        "effort": job.setting.effort,
-                        "source": job.source,
-                        "grade": asdict(graded) if ok else None,
-                        "fields_total": graded.fields_total,
-                        "required_total": graded.required_total,
-                        "cost_usd": str(answer.cost_usd),
-                        "latency_s": answer.latency_s,
-                        "output_tokens": answer.output_tokens if ok else None,
-                        "truncated": answer.error == TRUNCATED,
-                        "error": answer.error,
-                        **_failure(answer.error),
-                        # For regrade.py; report.md never prints these.
-                        "draft": asdict(draft) if ok else None,
-                        "start": job.start.model_dump(mode="json"),
-                        "start_declined": list(job.declined),
-                        "input_sha256": job.input_sha256(),
-                    }
-                )
+                results["extraction"].append(_extraction_row(job, answer, cases))
                 _write(results, args.out)
                 count(answer.error)
         except BudgetExhausted:

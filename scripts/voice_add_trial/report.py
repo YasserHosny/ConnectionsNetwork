@@ -205,7 +205,10 @@ def _kind(r: Mapping[str, Any]) -> str:
 def _failing_case(r: Mapping[str, Any], kind: str, cer: float | None) -> FailingCase | None:
     case_id = str(r["case_id"])
     if kind != "ok":
-        return FailingCase(case_id, failure=kind, error=_code(r.get("error")), cer=cer)
+        error = _code(r.get("error"))
+        if r.get("error") is None and r.get("grade_error") is not None:
+            error = f"grade_error {_code(r.get('grade_error'))}"  # the grader failed, not the call
+        return FailingCase(case_id, failure=kind, error=error, cer=cer)
     g = r["grade"]
     if not (g["invented"] or g["overwritten"] or g["wrong"]):
         return None

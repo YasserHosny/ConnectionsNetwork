@@ -10,9 +10,13 @@ from typing import Any
 import httpx
 import pytest
 import yaml
+from connections_api.modules.assistant.contract import Draft
+from connections_api.modules.assistant.fields import FormState
+from connections_api.modules.assistant.prompt import Vocabulary
 
 from scripts.voice_add_trial import regrade, report
-from scripts.voice_add_trial.cases import CASES_PATH
+from scripts.voice_add_trial.cases import CASES_PATH, TurnCase
+from scripts.voice_add_trial.grade import TurnGrade
 from scripts.voice_add_trial.run import main as run_main
 from scripts.voice_add_trial.tests.test_run import TRIAL_KEY, FakeClock, FakeGateway
 
@@ -201,3 +205,35 @@ def test_report_main_of_a_missing_or_broken_file_exits_2(tmp_path: Path) -> None
     broken = tmp_path / "results.json"
     broken.write_text("{not json", encoding="utf-8")
     assert report.main([str(broken)]) == 2
+
+
+def test_a_grading_exception_in_regrade_keeps_the_row_and_a_later_regrade_grades_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = FakeGateway()
+    fake.output = KARIM
+    run_trial(tmp_path, fake)
+    path = tmp_path / "results.json"
+    no_network(monkeypatch)
+    real = regrade.grade_turn
+
+    def broken(
+        case: TurnCase, start: FormState, draft: Draft, vocabulary: Vocabulary, **kwargs: list[str]
+    ) -> TurnGrade:
+        if draft.changes:
+            raise KeyError("secret")
+        return real(case, start, draft, vocabulary, **kwargs)
+
+    monkeypatch.setattr(regrade, "grade_turn", broken)
+    assert regrade.main([str(path)]) == 0
+    three = row_of(load(path), "3")
+    assert three["grade"] is None and three["grade_error"] == "KeyError"
+    assert three["failure"] == "model" and three["draft"]["changes"] == KARIM["changes"]
+    text = (tmp_path / "report.md").read_text(encoding="utf-8")
+    assert "case 3: model failure (grade_error KeyError)" in text and "secret" not in text
+
+    monkeypatch.setattr(regrade, "grade_turn", real)
+    assert regrade.main([str(path)]) == 0
+    three = row_of(load(path), "3")
+    assert three["grade"] is not None and "grade_error" not in three
+    assert three["failure"] is None

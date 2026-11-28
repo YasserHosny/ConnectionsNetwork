@@ -81,6 +81,8 @@
     (Read each sentence aloud in a quiet room, then press Stop.)
     التسجيلات تبقى في ذاكرة الصفحة فقط وتُمسح عند إغلاقها: احفظ الملف قبل الإغلاق.
     (Takes live in this page's memory only: save the bundle before closing the tab.)
+    تنبيه: يرسل Chrome صوتك إلى Google للتعرف على الكلام أثناء التسجيل.
+    (Note: Chrome sends your voice to Google for recognition while you record.)
   </p>
 
   <div class="bar">
@@ -116,8 +118,9 @@
   </div>
   <p class="muted">
     ينزل <code>bundle.json</code>: انقله إلى <code>scripts/voice_add_trial/recordings/</code>.
-    الصوت لا يخرج من هذا الجهاز. (It downloads bundle.json; move it into recordings/.
-    Nothing leaves this machine.)
+    يُخزَّن الصوت على هذا الجهاز فقط، لكن أثناء التسجيل يرسله Chrome إلى Google للتعرف على الكلام.
+    (It downloads bundle.json; move it into recordings/. The recordings are stored only on this
+    machine, but while you record, Chrome streams the audio to Google for speech recognition.)
   </p>
 </main>
 
@@ -165,6 +168,15 @@ function buildBundle(ids, takes) {
     el.notice.textContent = text || "";
   }
 
+  // Arabic text followed by an isolated left-to-right English part, so it reads in order.
+  function setMixed(node, arabic, english) {
+    node.textContent = arabic;
+    var part = document.createElement("bdi");
+    part.dir = "ltr";
+    part.textContent = english;
+    node.appendChild(part);
+  }
+
   function current() { return cases[index]; }
 
   function render() {
@@ -174,10 +186,14 @@ function buildBundle(ids, takes) {
     var take = c ? takes.get(c.id) : null;
     var busy = state !== "idle";
 
-    el.counter.textContent = c
-      ? "الجملة " + (index + 1) + " من " + total + " (sentence " + (index + 1) + " of " + total + ")"
-      : "";
-    el.progressText.textContent = "تم تسجيل " + done + " / " + total + " (" + done + " / " + total + " recorded)";
+    if (c) {
+      setMixed(el.counter, "الجملة " + (index + 1) + " من " + total + " ",
+               "(sentence " + (index + 1) + " of " + total + ")");
+    } else {
+      el.counter.textContent = "";
+    }
+    setMixed(el.progressText, "تم تسجيل " + done + " / " + total + " ",
+             "(" + done + " / " + total + " recorded)");
     el.progress.max = Math.max(total, 1);
     el.progress.value = done;
     el.caseId.textContent = c ? "[" + c.id + "]" : "";
@@ -398,8 +414,8 @@ function buildBundle(ids, takes) {
   function redo() {
     var c = current();
     if (state !== "idle" || !c) return;
-    dropTake(c.id);
-    render();
+    // The old take stays until the new one is saved (stop() replaces it): a denied microphone or
+    // a failed recorder must not lose a good take.
     record();
   }
 

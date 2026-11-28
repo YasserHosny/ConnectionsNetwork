@@ -69,3 +69,25 @@ def test_record_page_builds_a_bundle_the_loader_accepts(tmp_path: Path) -> None:
     assert items[ids[0]].transcript == "مرحبا" and items[ids[0]].audio is not None
     assert items[ids[1]].transcript is None and items[ids[1]].audio is not None
     assert items[ids[2]].audio is None
+
+
+def test_record_page_does_not_claim_nothing_leaves_the_machine() -> None:
+    assert "لا يخرج" not in HTML
+    assert not re.search(r"nothing leaves", HTML, re.I)
+    # It says where the audio does go: Chrome streams it to Google while recording.
+    assert "Google" in HTML
+
+
+def test_record_page_redo_keeps_the_old_take_until_the_new_one_is_saved() -> None:
+    redo = re.search(r"function redo\(\) \{(.*?)\n  \}", HTML, re.S)
+    assert redo is not None
+    assert "dropTake" not in redo.group(1)
+
+
+def test_readme_does_not_claim_nothing_leaves_the_machine() -> None:
+    readme = (TRIAL / "README.md").read_text(encoding="utf-8")
+    assert "sends nothing over the network" not in readme
+    for who in ("Google", "Anthropic", "OpenAI"):
+        assert who in readme
+    # The gateway must not inherit the raw trial key.
+    assert "env -u AG_TRIAL_KEY" in readme

@@ -17,12 +17,17 @@ How the numbers are made:
 - an infra failure (`failure: "infra"`) is left out of every number but the error count, and makes
   its setting ineligible for the pick (it was not measured whole); so does a turn not run at all;
 - cost per case is the mean `cost_usd` of the successful rows; latency p50 / p95 are nearest-rank
-  over the successful rows.
+  over the successful rows; max output tokens is the most a successful row used (thinking
+  included), and truncated counts the answers cut off at the output cap.
 
 The pick: the cheapest setting (mean cost per case on browser rows) with invented = 0,
 overwritten = 0 and field accuracy >= 90% on browser rows; ties go to the lower effort, then the
-model id. Nothing passing on browser rows but something on written rows means: try server speech.
-With no browser rows at all, the pick is made on written rows, with a "no recordings" note.
+model id. Only when every case with graded items (`cases_with_items`) has a browser transcript:
+otherwise there is no browser pick, and the written rows are shown as information only. Nothing
+passing on browser rows but something on written rows means: try server speech, with that
+written setting as the model. With no browser rows at all, the pick is made on written rows, with
+a "no recordings" note. A failing browser case is listed with its browser CER, so a speech
+failure can be told from a model one.
 
 The report prints counts, field names, case ids, gateway error codes and per-case error rates
 only: never a transcript, a model reply or any other answer text. results.json keeps each row's
@@ -66,6 +71,7 @@ class FailingCase:
     wrong: tuple[str, ...] = ()
     failure: str | None = None  # "model" or "infra"
     error: str | None = None  # the gateway's code
+    cer: float | None = None  # the case's browser CER, on a browser row
 
 
 @dataclass(frozen=True)
@@ -90,6 +96,8 @@ class ExtractionRow:
     model_errors: int
     infra_errors: int
     failing: tuple[FailingCase, ...]
+    max_output_tokens: int | None = None  # the most a successful row used
+    truncated: int = 0  # answers cut off at the output cap (model errors too)
 
     @property
     def setting(self) -> Setting:
@@ -149,6 +157,8 @@ class Summary:
     browser_cer: float | None
     browser_cases: int
     has_browser: bool
+    # Cases with graded items and no browser transcript: while there are any, no browser pick.
+    uncovered: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -192,10 +202,10 @@ def _kind(r: Mapping[str, Any]) -> str:
     return "model" if r.get("failure") == "model" else "infra"
 
 
-def _failing_case(r: Mapping[str, Any], kind: str) -> FailingCase | None:
+def _failing_case(r: Mapping[str, Any], kind: str, cer: float | None) -> FailingCase | None:
     case_id = str(r["case_id"])
     if kind != "ok":
-        return FailingCase(case_id, failure=kind, error=_code(r.get("error")))
+        return FailingCase(case_id, failure=kind, error=_code(r.get("error")), cer=cer)
     g = r["grade"]
     if not (g["invented"] or g["overwritten"] or g["wrong"]):
         return None
@@ -204,11 +214,20 @@ def _failing_case(r: Mapping[str, Any], kind: str) -> FailingCase | None:
         invented=tuple(g["invented"]),
         overwritten=tuple(g["overwritten"]),
         wrong=tuple(g["wrong"]),
+        cer=cer,
     )
 
 
+def _tokens(r: Mapping[str, Any]) -> int | None:
+    value = r.get("output_tokens")
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
 def _extraction_row(
-    key: Key, rows: Sequence[Mapping[str, Any]], expected: int | None
+    key: Key,
+    rows: Sequence[Mapping[str, Any]],
+    expected: int | None,
+    cer_of: Mapping[str, float],
 ) -> ExtractionRow:
     model, effort, source = key
     kinds = [_kind(r) for r in rows]
@@ -218,8 +237,12 @@ def _extraction_row(
     costs = [Decimal(str(r["cost_usd"])) for r in ok]
     latencies = [float(r["latency_s"]) for r in ok if r.get("latency_s") is not None]
     failing = [
-        f for r, k in zip(rows, kinds, strict=True) if (f := _failing_case(r, k)) is not None
+        f
+        for r, k in zip(rows, kinds, strict=True)
+        if (f := _failing_case(r, k, cer_of.get(str(r["case_id"])) if source == BROWSER else None))
+        is not None
     ]
+    tokens = [t for r in ok if (t := _tokens(r)) is not None]
 
     return ExtractionRow(
         model=model,
@@ -244,7 +267,30 @@ def _extraction_row(
         model_errors=len(model_failed),
         infra_errors=kinds.count("infra"),
         failing=tuple(failing),
+        max_output_tokens=max(tokens) if tokens else None,
+        truncated=sum(
+            r.get("truncated") is True or r.get("error") == "provider_truncated" for r in rows
+        ),
     )
+
+
+def _uncovered(results: Mapping[str, Any]) -> tuple[str, ...]:
+    """Cases with graded items and no browser transcript, in the run's order.
+
+    The items come from `cases_with_items`; a results.json without it counts every case but those
+    whose written rows show nothing to grade.
+    """
+    missing = [str(c) for c in results.get("missing_transcripts") or []]
+    with_items = results.get("cases_with_items")
+    if isinstance(with_items, list):
+        counted = {str(c) for c in with_items}
+        return tuple(c for c in missing if c in counted)
+    nothing = {
+        str(r["case_id"])
+        for r in results.get("extraction") or []
+        if r.get("source") == WRITTEN and r.get("fields_total") == 0
+    }
+    return tuple(c for c in missing if c not in nothing)
 
 
 def summarise(results: Mapping[str, Any]) -> Summary:
@@ -264,8 +310,13 @@ def summarise(results: Mapping[str, Any]) -> Summary:
         ),
     )
     expected = _expected_turns(results)
+    cer_of = {
+        str(b["case_id"]): float(b["cer"])
+        for b in results.get("browser_speech") or []
+        if b.get("cer") is not None
+    }
     extraction = {
-        k: _extraction_row(k, groups[k], None if expected is None else expected.get(k[2]))
+        k: _extraction_row(k, groups[k], None if expected is None else expected.get(k[2]), cer_of)
         for k in keys
     }
 
@@ -295,6 +346,7 @@ def summarise(results: Mapping[str, Any]) -> Summary:
         browser_cer=_mean(browser),
         browser_cases=len(browser),
         has_browser=any(k[2] == BROWSER for k in extraction),
+        uncovered=_uncovered(results),
     )
 
 
@@ -341,6 +393,25 @@ def _nothing_passes(rows: Sequence[ExtractionRow], source: str) -> str:
     )
 
 
+def _written_info(written: Sequence[ExtractionRow]) -> str:
+    """The written rows' result, as information next to a browser result that cannot pick."""
+    if not written:
+        return ""
+    head = " On written text only (information, not a pick):"
+    passing = _cheapest_first(r for r in written if not r.problems())
+    if passing:
+        best = passing[0]
+        return (
+            f"{head} {label(best.setting)} is the cheapest setting passing, at {_cost(best)}; it "
+            "is the model setting to use with server speech."
+            f"{_ineligible_note(written, WRITTEN)}"
+        )
+    return (
+        f"{head} nothing passes.{_nothing_passes(written, WRITTEN)}"
+        f"{_ineligible_note(written, WRITTEN)}"
+    )
+
+
 def pick(summary: Summary) -> Pick:
     """The cheapest passing setting on browser rows (see the module docstring), and why."""
     rows = list(summary.extraction.values())
@@ -368,6 +439,19 @@ def pick(summary: Summary) -> Pick:
         )
         return Pick(None, reason)
 
+    if summary.uncovered:
+        n = len(summary.uncovered)
+        head = (
+            f"{n} cases have no browser transcript — re-record them, or try server speech"
+            if n != 1
+            else "1 case has no browser transcript — re-record it, or try server speech"
+        )
+        reason = (
+            f"{head} (cases {', '.join(summary.uncovered)}). A browser pick needs a transcript "
+            f"of every case with something to grade.{_written_info(written)}"
+        )
+        return Pick(None, reason)
+
     passing = _cheapest_first(r for r in browser if not r.problems())
     if passing:
         best = passing[0]
@@ -380,9 +464,12 @@ def pick(summary: Summary) -> Pick:
 
     on_written = _cheapest_first(r for r in written if not r.problems())
     if on_written:
+        model = on_written[0]
         reason = (
-            f"Nothing passes on browser transcripts, but {label(on_written[0].setting)} passes on "
-            "written text: the speech side is the problem, so try server speech."
+            f"Nothing passes on browser transcripts, but {label(model.setting)} passes on "
+            "written text: the speech side is the problem, so try server speech with "
+            f"{label(model.setting)} as the model setting (the cheapest passing on written text, "
+            f"at {_cost(model)})."
             f"{_nothing_passes(browser, BROWSER)}{_ineligible_note(browser, BROWSER)}"
         )
         return Pick(None, reason)
@@ -476,6 +563,11 @@ METHOD = [
     "its column, and makes the setting ineligible for the pick.",
     "- Cost per case is the mean over successful calls; p50 / p95 latency are nearest-rank over "
     "successful calls.",
+    "- Max output tokens is the most one successful call used, thinking included (size "
+    "`person_add.max_output_tokens` from it); Truncated counts answers cut off at the output cap "
+    "(also model errors).",
+    "- A browser pick needs a browser transcript of every case with something to grade. A failing "
+    "browser case shows its browser CER: a high one points at speech, not at the model.",
     "",
 ]
 
@@ -495,7 +587,9 @@ def _extraction(summary: Summary) -> list[str]:
         "Cost / case ($)",
         "p50 (s)",
         "p95 (s)",
+        "Max output tokens",
         "Model errors",
+        "Truncated",
         "Infra errors",
     )
     body = [
@@ -513,7 +607,9 @@ def _extraction(summary: Summary) -> list[str]:
             _usd(r.cost_per_case),
             _secs(r.p50_s),
             _secs(r.p95_s),
+            DASH if r.max_output_tokens is None else str(r.max_output_tokens),
             str(r.model_errors),
+            str(r.truncated),
             str(r.infra_errors),
         )
         for r in summary.extraction.values()
@@ -524,10 +620,11 @@ def _extraction(summary: Summary) -> list[str]:
 
 
 def _failing_line(f: FailingCase) -> str:
+    case = f"case {f.case_id}" + ("" if f.cer is None else f" (browser CER {_pct(f.cer)})")
     if f.failure == "model":
-        return f"- case {f.case_id}: model failure ({f.error})"
+        return f"- {case}: model failure ({f.error})"
     if f.failure is not None:
-        return f"- case {f.case_id}: infra error ({f.error})"
+        return f"- {case}: infra error ({f.error})"
     parts = [
         f"{what} {', '.join(names)}"
         for what, names in (
@@ -537,7 +634,7 @@ def _failing_line(f: FailingCase) -> str:
         )
         if names
     ]
-    return f"- case {f.case_id}: {'; '.join(parts)}"
+    return f"- {case}: {'; '.join(parts)}"
 
 
 def _failing(summary: Summary) -> list[str]:

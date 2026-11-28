@@ -58,6 +58,7 @@ def row(
     invented: tuple[str, ...] = (),
     overwritten: tuple[str, ...] = (),
     wrong: tuple[str, ...] = (),
+    output_tokens: int | None = 300,
 ) -> dict[str, Any]:
     g = None
     if error is None:
@@ -79,6 +80,8 @@ def row(
         "required_total": 1,
         "cost_usd": "0" if error else cost,
         "latency_s": latency,
+        "output_tokens": None if error else output_tokens,
+        "truncated": error == "provider_truncated",
         "error": error,
         "failure": failure,
     }
@@ -417,19 +420,108 @@ def test_report_without_usage_says_so(tmp_path: Path) -> None:
     assert "true total" not in text and "No usage" in text
 
 
-def test_report_never_prints_transcripts_or_replies(tmp_path: Path) -> None:
+def test_report_never_prints_transcripts_replies_or_drafts(tmp_path: Path) -> None:
     marker = "PLANTED-TEXT-7f3a"
     doc = json.loads(json.dumps(R))
     for r in doc["extraction"]:
         r["reply"] = marker + "-reply"
         r["transcript"] = marker + "-transcript"
+        r["draft"] = {
+            "changes": {"nameAr": marker + "-name", "skills": [{"label": marker + "-skill"}]},
+            "reply": marker + "-draft-reply",
+            "declined": [marker + "-declined"],
+            "new_skills": [marker + "-new-skill"],
+            "dropped": [marker + "-dropped"],
+        }
+        r["start"] = {"nameAr": marker + "-start"}
+        r["start_declined"] = [marker + "-start-declined"]
+        r["input_sha256"] = marker + "-hash"
         if r["grade"] is not None:
             r["grade"]["reply"] = marker + "-grade-reply"
+        if r["error"] is not None:
+            r["error"] = marker + " the model said something"
     for s in doc["speech"]:
         s["text"] = marker + "-speech"
     for b in doc["browser_speech"]:
         b["transcript"] = marker + "-browser"
-        if r["error"] is not None:
-            r["error"] = marker + " the model said something"
+    doc["regraded"] = {"at": "2026-11-29T10:00:00+00:00", "inputs_changed": ["1"], "rows": 1}
     text = write(doc, tmp_path).read_text(encoding="utf-8")
     assert marker not in text
+    assert "model failure (error)" in text  # a planted error is shown as "error", not as text
+
+
+# --- browser coverage, server speech and the output cap -------------------------------------------
+
+
+def uncovered_doc(*, with_items: list[str] | None) -> dict[str, Any]:
+    """haiku passes everywhere, but cases 3 and 4 have no browser transcript."""
+    doc = results_where(haiku=dict())
+    doc["extraction"] = [
+        r for r in doc["extraction"] if not (r["source"] == "browser" and r["case_id"] in "34")
+    ]
+    doc["missing_transcripts"] = ["3", "4"]
+    doc["browser_speech"] = [b for b in doc["browser_speech"] if b["case_id"] in "12"]
+    if with_items is not None:
+        doc["cases_with_items"] = with_items
+    return doc
+
+
+def test_no_browser_pick_while_a_case_with_items_has_no_transcript() -> None:
+    p = pick(summarise(uncovered_doc(with_items=list(CASE_IDS))))
+    assert p.choice is None
+    assert p.reason.startswith(
+        "2 cases have no browser transcript — re-record them, or try server speech"
+    )
+    assert "3, 4" in p.reason
+    # The written rows are shown as information only, naming the model setting to use.
+    assert "On written text only (information, not a pick)" in p.reason
+    assert "claude-haiku-4-5 (no effort)" in p.reason
+
+
+def test_a_missing_transcript_for_a_case_with_nothing_to_grade_does_not_block_the_pick() -> None:
+    p = pick(summarise(uncovered_doc(with_items=["1", "2"])))
+    assert p.choice == ("claude-haiku-4-5", None)
+
+
+def test_without_cases_with_items_the_written_rows_tell_which_cases_count() -> None:
+    doc = uncovered_doc(with_items=None)
+    assert pick(summarise(doc)).choice is None
+    for r in doc["extraction"]:
+        if r["case_id"] in "34":
+            r["fields_total"] = 0
+            r["grade"] = r["grade"] and r["grade"] | {"fields_total": 0, "fields_correct": 0}
+    assert pick(summarise(doc)).choice == ("claude-haiku-4-5", None)
+
+
+def test_try_server_speech_names_the_written_setting_to_use_with_it() -> None:
+    p = pick(summarise(results_where_only_written_passes()))
+    assert p.choice is None and "try server speech" in p.reason
+    assert "with claude-haiku-4-5 (no effort) as the model setting" in p.reason
+
+
+def test_failing_browser_cases_show_their_browser_cer(tmp_path: Path) -> None:
+    doc = results_where(haiku=dict(invented=1), sonnet_low=dict(cost="0.004"))
+    for b in doc["browser_speech"]:
+        b["cer"] = {"1": 0.35}.get(b["case_id"], 0.05)
+    text = write(doc, tmp_path).read_text(encoding="utf-8")
+    failing = text.split("## Failing cases")[1].split("\n## ")[0]
+    browser = failing.split("### claude-haiku-4-5 (no effort), browser")[1].split("###")[0]
+    written = failing.split("### claude-haiku-4-5 (no effort), written")[1].split("###")[0]
+    assert "- case 1 (browser CER 35.0%): invented city" in browser
+    assert "- case 1: invented city" in written and "CER" not in written
+
+
+def test_report_shows_truncations_and_the_most_output_tokens_per_setting(tmp_path: Path) -> None:
+    m, e = SETTINGS["sonnet_low"]
+    rows = [
+        row("1", m, e, "browser", output_tokens=900),
+        row("2", m, e, "browser", output_tokens=2400),
+        row("3", m, e, "browser", error="provider_truncated", failure="model"),
+    ]
+    doc = results_doc(rows)
+    s = summarise(doc)
+    r = s.extraction[key("sonnet_low")]
+    assert (r.max_output_tokens, r.truncated) == (2400, 1)
+    text = write(doc, tmp_path).read_text(encoding="utf-8")
+    assert "Max output tokens" in text and "Truncated" in text
+    assert "| 2400 |" in text

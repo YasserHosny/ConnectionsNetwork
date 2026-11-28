@@ -70,6 +70,15 @@ def draft(
     return parse_draft(output, vocabulary)
 
 
+SAMPLE_ASK = {
+    "name": "اسمه إيه؟",
+    "strength": "علاقتك بيه إيه؟",
+    "profession": "بيشتغل إيه؟",
+    "skills": "عنده مهارات إيه؟",
+    "phone": "رقم تليفونه إيه؟",
+}
+
+
 def perfect_output(committed: TrialCases, c: TurnCase) -> dict[str, Any]:
     """The model JSON a perfect answer gives: the expected values relative to the start state."""
     start, _, _ = start_state(committed, c)
@@ -80,7 +89,7 @@ def perfect_output(committed: TrialCases, c: TurnCase) -> dict[str, Any]:
         for name, e in c.expect.items()
         if e.kind != "any" and after[name] != before[name]
     }
-    reply = " ".join(ASK_KEYWORDS[name][0] for name in c.reply_asks) or "تمام."
+    reply = " ".join(SAMPLE_ASK[name] for name in c.reply_asks) or "تمام."
     return {"changes": changes, "reply": reply, "declined": list(c.declined)}
 
 
@@ -105,8 +114,8 @@ def test_urls_ignore_scheme_www_case_and_trailing_slash() -> None:
 
 def test_spelling_variants_grade_equal() -> None:  # Review Focus 4
     g = grade_turn(case_expect(nameAr=["أحمد سمير"]), FormState(), draft(nameAr="احمد سمير"), V)
-    # Two graded items: nameAr, and declined (graded in every turn).
-    assert (g.fields_correct, g.fields_total) == (2, 2)
+    # One graded item: nameAr (declined is not graded when nothing was or should be declined).
+    assert (g.fields_correct, g.fields_total) == (1, 1)
     assert g.wrong == []
 
 
@@ -117,7 +126,9 @@ def test_filling_an_empty_expected_field_is_invented(committed: TrialCases) -> N
     output["changes"]["nameAr"] = "سارة مصطفى"
     g = grade_turn(six, start, parse_draft(output, committed.vocabulary), committed.vocabulary)
     assert g.invented == ["nameAr"]
-    assert g.wrong == ["nameAr"]
+    assert g.wrong == []  # an `empty` expectation is graded through invented only
+    # The name item (nameLatin set, nameAr empty) fails; strength still counts.
+    assert (g.required_correct, g.required_total) == (1, 2)
 
 
 def test_changing_an_untouched_field_is_overwritten(committed: TrialCases) -> None:
@@ -209,6 +220,16 @@ def test_or_ask(changes: dict[str, object], reply: str, correct: bool) -> None:
     assert g.required_correct == (1 if correct else 0)
 
 
+def test_declined_is_graded_only_when_something_was_or_should_be_declined() -> None:
+    c = case_expect(nameAr=["كريم"])
+    g = grade_turn(c, FormState(), draft(nameAr="كريم"), V)
+    assert (g.fields_correct, g.fields_total) == (1, 1)
+    # Declined at the start: dropping it from the set is wrong.
+    kept = case_expect(declined=["skills"], nameAr=["كريم"])
+    g = grade_turn(kept, FormState(), draft(nameAr="كريم"), V, start_declined=["skills"])
+    assert (g.fields_correct, g.fields_total, g.wrong) == (1, 2, ["declined"])
+
+
 def test_declined_is_graded_as_an_exact_set() -> None:
     c = case_expect(declined=["profession"], nameAr=["كريم"])
     assert grade_turn(c, FormState(), draft(nameAr="كريم", declined=["profession"]), V).wrong == []
@@ -275,6 +296,15 @@ def test_industries_take_alternatives_and_no_extras() -> None:
     assert grade_turn(c, FormState(), draft(industries=["الملابس"]), V).wrong == []
     extra = draft(industries=["ملابس", "تصدير"])
     assert grade_turn(c, FormState(), extra, V).wrong == ["industries"]
+    repeated = draft(industries=["ملابس", "الملابس", "ملابس"])  # "الملابس" is another label
+    assert grade_turn(c, FormState(), repeated, V).wrong == ["industries"]
+    spelled_twice = draft(industries=["ملابس", "مَلابس"])  # the same after normalize
+    assert grade_turn(c, FormState(), spelled_twice, V).wrong == []
+
+
+def test_repeated_available_for_values_count_once() -> None:
+    c = case_expect(availableFor=["freelance"])
+    assert grade_turn(c, FormState(), draft(availableFor=["freelance", "freelance"]), V).wrong == []
 
 
 @pytest.mark.parametrize(
@@ -288,6 +318,11 @@ def test_industries_take_alternatives_and_no_extras() -> None:
         ("What does she do for a living?", {"profession"}),
         ("Added to your network.", set()),  # "network" is not "work"
         ("تمام.", set()),
+        ("سجلت إن علاقتكم من أيام الجامعة.", set()),  # a confirmation, not a question
+        ("نمرته كام؟", {"phone"}),
+        ("Is your connection strong, normal or weak?", {"strength"}),
+        ("سجلت رقمه. بيشتغل إيه؟", {"profession"}),  # only the question counts
+        ("What's the best way to contact him?", {"phone"}),
     ],
 )
 def test_asks_finds_the_tier_names_a_reply_asks_for(reply: str, asked: set[str]) -> None:
@@ -303,14 +338,19 @@ def test_reply_not_asks() -> None:
 def test_required_counts_cover_name_and_strength_only() -> None:
     c = case_expect(nameAr=["كريم"], nameLatin="empty", strength=["normal"], profession=["سباك"])
     g = grade_turn(c, FormState(), draft(nameAr="كريم", strength="weak", profession="سباك"), V)
-    assert (g.required_correct, g.required_total) == (2, 3)  # nameAr, nameLatin; strength wrong
-    assert (g.fields_correct, g.fields_total) == (4, 5)  # plus profession and declined
+    assert (g.required_correct, g.required_total) == (1, 2)  # the name; strength is wrong
+    assert (g.fields_correct, g.fields_total) == (2, 3)  # nameAr, strength, profession
+    # The name is one item: right only when every name field with an expectation is right.
+    latin = draft(nameAr="كريم", nameLatin="Karim", strength="normal", profession="سباك")
+    g = grade_turn(c, FormState(), latin, V)
+    assert (g.required_correct, g.required_total) == (1, 2)
+    assert g.invented == ["nameLatin"]
 
 
 def test_any_fields_are_not_graded() -> None:
     c = case_expect(nameAr=["كريم"], organization="any")
     g = grade_turn(c, FormState(), draft(nameAr="كريم", organization="فودافون"), V)
-    assert (g.fields_correct, g.fields_total) == (2, 2)
+    assert (g.fields_correct, g.fields_total) == (1, 1)
     assert g.invented == [] and g.overwritten == []
 
 
@@ -349,10 +389,11 @@ def test_grading_never_raises_on_a_parsed_draft(output: object, committed: Trial
 
 def test_a_perfect_answer_gets_full_marks_on_every_committed_case(committed: TrialCases) -> None:
     for c in committed.cases:
-        start, _, _ = start_state(committed, c)
+        start, declined, _ = start_state(committed, c)
         d = parse_draft(perfect_output(committed, c), committed.vocabulary)
-        g = grade_turn(c, start, d, committed.vocabulary)
-        graded = sum(e.kind != "any" for e in c.expect.values()) + 1  # + declined
+        g = grade_turn(c, start, d, committed.vocabulary, start_declined=declined)
+        graded = sum(e.kind in ("values", "contains") for e in c.expect.values())
+        graded += bool(c.declined or declined)
         assert g.case_id == c.id
         assert g.wrong == [], c.id
         assert (g.fields_correct, g.fields_total) == (graded, graded), c.id
@@ -361,3 +402,20 @@ def test_a_perfect_answer_gets_full_marks_on_every_committed_case(committed: Tri
         assert g.new_skill_when_existing == [], c.id
         assert g.reply_ok, c.id
         assert g.dropped == [], c.id
+
+
+def test_doing_nothing_scores_nothing_on_the_committed_cases(committed: TrialCases) -> None:
+    totals = {"fields": 0, "required": 0}
+    for c in committed.cases:
+        start, declined, _ = start_state(committed, c)
+        nothing = parse_draft(
+            {"changes": {}, "reply": "تمام.", "declined": declined}, committed.vocabulary
+        )
+        g = grade_turn(c, start, nothing, committed.vocabulary, start_declined=declined)
+        assert (g.fields_correct, g.required_correct) == (0, 0), (c.id, g.wrong)
+        assert g.invented == [] and g.overwritten == [], c.id
+        totals["fields"] += g.fields_total
+        totals["required"] += g.required_total
+    # 47 positive field items (46 values/contains + case 4's declined); 15 required items
+    # (the name in 10 cases, strength in 5).
+    assert totals == {"fields": 47, "required": 15}

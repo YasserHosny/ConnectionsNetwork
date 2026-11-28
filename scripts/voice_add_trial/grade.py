@@ -1,9 +1,19 @@
 """Grading one model answer against a trial case (spec 9, step 4). No LLM judge.
 
-The end state is `apply_changes(start, draft.changes)`. Every field whose `Expect` is not `any` is
-one graded item, and `declined` is one more graded item in every turn (the exact set). How each
-kind of expectation matches is described in `cases.py`; the list fields are exact sets: every
-expected item matched by exactly one end-state item, and nothing left over.
+The end state is `apply_changes(start, draft.changes)`.
+
+Field accuracy counts positive items only, so doing nothing earns nothing:
+- every field whose `Expect` is `values` or `contains` (with or without `or_ask`) is one item;
+- `declined` is one item (the exact set) only when the case's expected set or the turn's starting
+  declined set is non-empty;
+- `empty` expectations are not items: they are graded only through `invented`; `any` is ignored.
+Required accuracy follows the same rule: the name (nameAr / nameLatin together) is ONE item, there
+when either has a positive expectation and correct when every name field with a non-any
+expectation is right; strength is one item when it has a positive expectation.
+
+How each kind of expectation matches is described in `cases.py`; the list fields are exact sets
+(after dropping duplicates): every expected item matched by exactly one end-state item, and
+nothing left over.
 
 Two counts matter most (spec 9.4):
 - invented: a field the case expects empty that the end state fills;
@@ -15,7 +25,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass, field
 from typing import Any, cast
 
@@ -43,11 +53,16 @@ from scripts.voice_add_trial.cases import (
 )
 
 DECLINED = "declined"
-REQUIRED_TIERS = ("name", "strength")
+NAME_FIELDS = tuple(name for name, tier in TIER_OF.items() if tier == "name")
+POSITIVE = ("values", "contains")
+# The phone rule covers phone and whatsapp, the email rule email; a new kind needs its own rule.
+assert set(ContactKind) == {ContactKind.phone, ContactKind.whatsapp, ContactKind.email}
 
-# What a reply says when it asks for a tier name, in Egyptian Arabic and English. Matched as
-# substrings of the normalised reply, padded with a space at each end, so a keyword with a leading
-# space (" work") only matches at the start of a word ("network" does not ask for a job).
+# What a reply says when it asks for a tier name, in Egyptian Arabic and English. A keyword counts
+# only inside a question: a sentence ending in "؟" or "?" (sentences end at . ! ؟ ? or a newline),
+# so a confirmation ("سجلت إن علاقتكم قوية.") is not an ask. Matched as substrings of the
+# normalised question, padded with a space at each end, so a keyword with a leading space (" work")
+# only matches at the start of a word ("network" does not ask for a job).
 _RAW_ASK_KEYWORDS: dict[str, tuple[str, ...]] = {
     "name": ("اسم", "اسمه", "اسمها", "name"),
     "strength": (
@@ -56,8 +71,13 @@ _RAW_ASK_KEYWORDS: dict[str, tuple[str, ...]] = {
         "قوية",
         "ضعيفة",
         "معرفة",
+        "تعرف",  # تعرفه / بتعرفها
+        "قريب",
         "strength",
         "relationship",
+        "strong",
+        "weak",
+        "close",
         "how well",
         "how close",
     ),
@@ -88,7 +108,19 @@ _RAW_ASK_KEYWORDS: dict[str, tuple[str, ...]] = {
         "good at",
         "expertise",
     ),
-    "phone": ("رقم", "تليفون", "موبايل", "واتساب", "phone", "number", "whatsapp"),
+    "phone": (
+        "رقم",
+        "تليفون",
+        "تلفون",
+        "نمرة",
+        "نمرت",  # نمرته / نمرتها
+        "موبايل",
+        "واتساب",
+        "phone",
+        "number",
+        "whatsapp",
+        "contact",
+    ),
 }
 assert set(_RAW_ASK_KEYWORDS) == set(ASKABLE), "every askable tier name needs keywords"
 
@@ -107,7 +139,10 @@ ASK_KEYWORDS: dict[str, tuple[str, ...]] = {
 
 @dataclass(frozen=True)
 class TurnGrade:
-    """The grade of one model answer for one case. `wrong` names the graded items that failed."""
+    """The grade of one model answer for one case (positive items only; see the module docstring).
+
+    `wrong` names the graded items that failed: field names, and "declined".
+    """
 
     case_id: str
     fields_total: int
@@ -178,10 +213,16 @@ def cer(reference: str, hypothesis: str) -> float:
     return _levenshtein(ref, hyp) / len(ref)
 
 
+_QUESTION = re.compile(r"[^.!؟?\n]*[؟?]")
+
+
 def asks(reply: str, name: str) -> bool:
-    """Whether the reply asks for the tier `name`, by `ASK_KEYWORDS`."""
-    text = f" {normalize(reply)} "
-    return any(keyword in text for keyword in ASK_KEYWORDS[name])
+    """Whether a question in the reply asks for the tier `name`, by `ASK_KEYWORDS`."""
+    for question in _QUESTION.findall(reply):
+        text = f" {normalize(question)} "
+        if any(keyword in text for keyword in ASK_KEYWORDS[name]):
+            return True
+    return False
 
 
 # --- matching a field against its expectation -----------------------------------------------------
@@ -226,7 +267,21 @@ def _same_contact(expected: ContactItem, got: ContactItem) -> bool:
         return False
     if expected.kind == ContactKind.email:
         return expected.value.strip().casefold() == got.value.strip().casefold()
-    return same_phone(expected.value, got.value)
+    if expected.kind in (ContactKind.phone, ContactKind.whatsapp):
+        return same_phone(expected.value, got.value)
+    raise ValueError(f"no comparison rule for contact kind {expected.kind!r}")
+
+
+def _unique(items: Sequence[Any], key: Callable[[Any], object] = lambda v: v) -> list[Any]:
+    """The items without repeats (by `key`), first one kept."""
+    seen: set[object] = set()
+    out = []
+    for item in items:
+        k = key(item)
+        if k not in seen:
+            seen.add(k)
+            out.append(item)
+    return out
 
 
 def _same_link(expected: SocialLinkItem, got: SocialLinkItem) -> bool:
@@ -240,17 +295,20 @@ def _matches_values(name: str, values: tuple[Any, ...], value: object) -> bool:
     if name == "skills":
         return _exact_set(values, items, _same_skill)
     if name == "industries":
-        return _exact_set(values, items, lambda alternatives, got: _one_of(got, alternatives))
+        unique = _unique(items, normalize)
+        return _exact_set(values, unique, lambda alternatives, got: _one_of(got, alternatives))
     if name == "contacts":
         return _exact_set(values, items, _same_contact)
     if name == "socialLinks":
         return _exact_set(values, items, _same_link)
     if name == "availableFor":
-        return _exact_set(values, items, lambda a, b: a == b)
+        return _exact_set(values, _unique(items), lambda a, b: a == b)
     return value in values  # strength, seniority: enums match exactly
 
 
 def _correct(name: str, expect: Expect, value: object, reply: str) -> bool:
+    if expect.kind == ANY:
+        return True
     if expect.kind == EMPTY:
         return _is_empty(value)
     if expect.kind == "contains":
@@ -275,8 +333,18 @@ def _has_existing_skill(expected: SkillExpect, skills: Sequence[SkillItem]) -> b
 # --- grading a turn -------------------------------------------------------------------------------
 
 
-def grade_turn(case: TurnCase, start: FormState, draft: Draft, vocabulary: Vocabulary) -> TurnGrade:
-    """Grade `draft` (the model's parsed answer) for `case`, from the form `start`."""
+def grade_turn(
+    case: TurnCase,
+    start: FormState,
+    draft: Draft,
+    vocabulary: Vocabulary,
+    start_declined: Collection[str] = (),
+) -> TurnGrade:
+    """Grade `draft` (the model's parsed answer) for `case`, from the form `start`.
+
+    `start_declined` is the declined set the turn started from (`start_state`'s second value); it
+    decides whether `declined` is a graded item.
+    """
     del vocabulary  # the draft's skills were resolved against it by parse_draft
     end = apply_changes(start, draft.changes)
     before, after = start.model_dump(mode="json"), end.model_dump(mode="json")
@@ -284,29 +352,37 @@ def grade_turn(case: TurnCase, start: FormState, draft: Draft, vocabulary: Vocab
     wrong: list[str] = []
     invented: list[str] = []
     overwritten: list[str] = []
-    total = required_total = required_correct = 0
+    total = 0
     for name in FIELDS:
         value = getattr(end, name)
         expect = case.expect.get(name)
         if expect is None:
             if not _is_empty(before[name]) and _canonical(before[name]) != _canonical(after[name]):
                 overwritten.append(name)
-            continue
-        if expect.kind == ANY:
-            continue
-        total += 1
-        ok = _correct(name, expect, value, draft.reply)
-        if not ok:
-            wrong.append(name)
-        if TIER_OF.get(name) in REQUIRED_TIERS:
-            required_total += 1
-            required_correct += ok
-        if expect.kind == EMPTY and not _is_empty(value):
-            invented.append(name)
+        elif expect.kind == EMPTY:
+            if not _is_empty(value):
+                invented.append(name)
+        elif expect.kind in POSITIVE:
+            total += 1
+            if not _correct(name, expect, value, draft.reply):
+                wrong.append(name)
 
-    total += 1
-    if set(draft.declined) != set(case.declined):
-        wrong.append(DECLINED)
+    if case.declined or start_declined:
+        total += 1
+        if set(draft.declined) != set(case.declined):
+            wrong.append(DECLINED)
+
+    required_total = required_correct = 0
+    names = {n: case.expect[n] for n in NAME_FIELDS if n in case.expect}
+    if any(e.kind in POSITIVE for e in names.values()):
+        required_total += 1
+        required_correct += all(
+            _correct(n, e, getattr(end, n), draft.reply) for n, e in names.items()
+        )
+    strength = case.expect.get("strength")
+    if strength is not None and strength.kind in POSITIVE:
+        required_total += 1
+        required_correct += "strength" not in wrong
 
     skills = case.expect.get("skills")
     missed_existing = (

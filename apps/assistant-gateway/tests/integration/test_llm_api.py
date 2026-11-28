@@ -205,6 +205,29 @@ def test_model_override_only_for_per_request_use_case(
     assert r.json()["cost_usd"] == 0.006  # 1000 * 3 + 200 * 15 per million
 
 
+def test_per_request_effort_reaches_the_provider(auth: dict[str, str]) -> None:
+    sonnet = LlmResult('{"ok":true}', Usage(1000, 200), "end_turn", "claude-sonnet-5-5")
+    fake = FakeLlm(sonnet)
+    r = post_llm(fake, auth, use_case="trial", model="claude-sonnet-5-5", effort="medium")
+    assert r.status_code == 200
+    assert fake.calls[-1]["effort"] == "medium"
+
+
+def test_per_request_use_case_falls_back_to_its_configured_effort(auth: dict[str, str]) -> None:
+    sonnet = LlmResult('{"ok":true}', Usage(1000, 200), "end_turn", "claude-sonnet-5-5")
+    fake = FakeLlm(sonnet)
+    post_llm(fake, auth, use_case="trial", model="claude-sonnet-5-5")
+    assert fake.calls[-1]["effort"] == "low"
+
+
+def test_effort_is_ignored_for_a_fixed_model_use_case(auth: dict[str, str]) -> None:
+    sonnet = LlmResult('{"ok":true}', Usage(1000, 200), "end_turn", "claude-sonnet-5-5")
+    fake = FakeLlm(sonnet)
+    r = post_llm(fake, auth, use_case="fixed_effort", effort="max")
+    assert r.status_code == 200
+    assert fake.calls[-1]["effort"] == "medium"  # the configured one
+
+
 def test_rate_limit_counts_llm_calls_per_app_key(auth: dict[str, str]) -> None:
     fake = FakeLlm(OK)
     body = {

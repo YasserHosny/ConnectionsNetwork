@@ -11,7 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from assistant_gateway import ledger
 from assistant_gateway.auth import AppContext, current_app, use_case_of
-from assistant_gateway.config import PER_REQUEST
+from assistant_gateway.config import PER_REQUEST, Effort, UseCaseConfig
 from assistant_gateway.errors import GatewayError
 from assistant_gateway.logging import get_trace_id
 from assistant_gateway.pricing import ModelPrice, llm_cost, llm_worst_case
@@ -48,6 +48,8 @@ class LlmRequest(BaseModel):
     messages: list[LlmMessage] = Field(min_length=1, max_length=40)
     output_schema: dict[str, Any] | None = None
     model: str | None = None
+    # Like `model`, honoured only on a per-request use case and ignored on a fixed one.
+    effort: Effort | None = None
 
 
 class UsageOut(BaseModel):
@@ -119,7 +121,7 @@ def post_messages(
             messages=[m.model_dump() for m in body.messages],
             output_schema=body.output_schema,
             max_output_tokens=case.max_output_tokens,
-            effort=case.effort,
+            effort=_resolve_effort(case, body.effort),
         )
     except ProviderRejected as rejected:
         close_entry(entry, "release", rejected.code)
@@ -188,6 +190,13 @@ def _resolve_model(
     if requested not in pricing:
         raise GatewayError(422, "model_not_allowed", "That model is not available.")
     return requested
+
+
+def _resolve_effort(case: UseCaseConfig, requested: Effort | None) -> Effort | None:
+    """The configured effort; on a per-request use case, the requested one when there is one."""
+    if case.model == PER_REQUEST and requested is not None:
+        return requested
+    return case.effort
 
 
 def _output_problem(result: LlmResult, *, expect_json: bool) -> tuple[str, str] | None:

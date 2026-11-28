@@ -21,6 +21,10 @@ apps:
         model: claude-haiku-4-5
         max_output_tokens: 2000
         speech: {mode: browser, language: ar-EG}
+      fixed_effort:
+        model: claude-sonnet-5-5
+        effort: medium
+        max_output_tokens: 1000
       trial:
         model: per-request
         effort: low

@@ -1,0 +1,457 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>تسجيل جمل التجربة (Trial recorder)</title>
+<style>
+  :root {
+    --bg: #f6f5f1;
+    --surface: #ffffff;
+    --text: #1d1b16;
+    --muted: #5c5848;
+    --line: #d8d4c6;
+    --accent: #1f5f4a;
+    --accent-text: #ffffff;
+    --danger: #a3261d;
+    --warn-bg: #fff3d6;
+    --warn-line: #d9a516;
+    --rec: #c0392b;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #17160f;
+      --surface: #211f16;
+      --text: #f1eee2;
+      --muted: #b4af9b;
+      --line: #3c3929;
+      --accent: #5fbf9b;
+      --accent-text: #0c1f17;
+      --danger: #ff8a80;
+      --warn-bg: #3a2f10;
+      --warn-line: #b88a12;
+      --rec: #ff6b5b;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font: 16px/1.6 system-ui, -apple-system, "Segoe UI", Tahoma, "Noto Sans Arabic", sans-serif;
+  }
+  main { max-width: 52rem; margin: 0 auto; padding: 1.25rem 1rem 3rem; }
+  h1 { font-size: 1.1rem; margin: 0 0 0.25rem; }
+  .muted { color: var(--muted); font-size: 0.9rem; }
+  .bar { display: flex; flex-wrap: wrap; gap: 0.5rem 1.5rem; justify-content: space-between;
+         margin: 0.75rem 0; }
+  progress { width: 100%; height: 0.5rem; accent-color: var(--accent); }
+  .card { background: var(--surface); border: 1px solid var(--line); border-radius: 0.75rem;
+          padding: 1.25rem; margin: 0.75rem 0; }
+  #sentence { font-size: clamp(1.6rem, 4.5vw, 2.4rem); line-height: 1.7; margin: 0.25rem 0 0.5rem;
+              min-height: 4rem; }
+  #caseId { direction: ltr; unicode-bidi: isolate; display: inline-block; }
+  .row { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 0.75rem; }
+  button { font: inherit; padding: 0.55rem 1.1rem; border-radius: 0.5rem; cursor: pointer;
+           border: 1px solid var(--line); background: var(--surface); color: var(--text); }
+  button.primary { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
+  button.recording { background: var(--rec); color: #fff; border-color: var(--rec); }
+  button:disabled { opacity: 0.45; cursor: not-allowed; }
+  button:focus-visible, audio:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+  #heard { min-height: 3rem; white-space: pre-wrap; font-size: 1.2rem; }
+  #heard.none { color: var(--muted); font-size: 1rem; }
+  #notice { border: 1px solid var(--warn-line); background: var(--warn-bg); border-radius: 0.5rem;
+            padding: 0.6rem 0.9rem; margin: 0.75rem 0; }
+  #notice[hidden] { display: none; }
+  #status { color: var(--muted); min-height: 1.6rem; }
+  .dot { display: inline-block; width: 0.7rem; height: 0.7rem; border-radius: 50%;
+         background: var(--rec); margin-inline-end: 0.4rem; animation: pulse 1s infinite; }
+  @media (prefers-reduced-motion: reduce) { .dot { animation: none; } }
+  @keyframes pulse { 50% { opacity: 0.25; } }
+  audio { width: 100%; margin-top: 0.5rem; }
+  audio[hidden] { display: none; }
+  ol { padding-inline-start: 1.25rem; }
+</style>
+</head>
+<body>
+<main>
+  <h1>تسجيل جمل التجربة (Trial recorder)</h1>
+  <p class="muted">
+    اقرأ كل جملة بصوت عادي، في مكان هادئ، ثم اضغط إيقاف.
+    (Read each sentence aloud in a quiet room, then press Stop.)
+    التسجيلات تبقى في ذاكرة الصفحة فقط وتُمسح عند إغلاقها: احفظ الملف قبل الإغلاق.
+    (Takes live in this page's memory only: save the bundle before closing the tab.)
+  </p>
+
+  <div class="bar">
+    <span id="counter" dir="auto">…</span>
+    <span id="progressText" dir="auto">…</span>
+  </div>
+  <progress id="progress" value="0" max="1" aria-label="التقدم (progress)"></progress>
+
+  <div id="notice" role="alert" hidden dir="auto"></div>
+
+  <section class="card" aria-labelledby="sentenceLabel">
+    <div class="muted" id="sentenceLabel">الجملة (say this) <span id="caseId"></span></div>
+    <p id="sentence" dir="auto">جارٍ التحميل… (loading)</p>
+
+    <div class="row">
+      <button id="back" type="button">السابق (Back)</button>
+      <button id="record" type="button" class="primary">تسجيل (Record)</button>
+      <button id="stop" type="button" class="recording" hidden>إيقاف (Stop)</button>
+      <button id="redo" type="button">إعادة (Redo)</button>
+      <button id="next" type="button">التالي (Next)</button>
+    </div>
+    <div id="status" role="status" aria-live="polite" dir="auto"></div>
+  </section>
+
+  <section class="card" aria-labelledby="heardLabel">
+    <div class="muted" id="heardLabel">ما فهمه المتصفح (what the browser heard)</div>
+    <div id="heard" class="none" dir="auto"></div>
+    <audio id="player" controls hidden></audio>
+  </section>
+
+  <div class="row">
+    <button id="save" type="button" class="primary">حفظ الملف (Save bundle)</button>
+  </div>
+  <p class="muted">
+    ينزل <code>bundle.json</code>: انقله إلى <code>scripts/voice_add_trial/recordings/</code>.
+    الصوت لا يخرج من هذا الجهاز. (It downloads bundle.json; move it into recordings/.
+    Nothing leaves this machine.)
+  </p>
+</main>
+
+<script>
+"use strict";
+
+/* BUNDLE-BEGIN */
+// The bundle bundle.py loads: {version: 1, cases: [{id, transcript, audio: {mime, data_b64}}]}.
+// Every case id is present; a case with no take gets null for both transcript and audio.
+function buildBundle(ids, takes) {
+  return {
+    version: 1,
+    cases: ids.map(function (id) {
+      var take = takes.get(id);
+      if (!take) return { id: id, transcript: null, audio: null };
+      return {
+        id: id,
+        transcript: take.transcript,
+        audio: take.audio ? { mime: take.audio.mime, data_b64: take.audio.data_b64 } : null,
+      };
+    }),
+  };
+}
+/* BUNDLE-END */
+
+(function () {
+  var $ = function (id) { return document.getElementById(id); };
+  var el = {
+    counter: $("counter"), progressText: $("progressText"), progress: $("progress"),
+    notice: $("notice"), caseId: $("caseId"), sentence: $("sentence"), back: $("back"),
+    record: $("record"), stop: $("stop"), redo: $("redo"), next: $("next"), status: $("status"),
+    heard: $("heard"), player: $("player"), save: $("save"),
+  };
+  var Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+
+  var cases = [];          // [{id, say}] from out/cases.json
+  var ids = [];
+  var takes = new Map();   // case id -> {transcript, audio: {mime, data_b64}, url}; memory only
+  var index = 0;
+  var state = "idle";      // idle | starting | recording | stopping
+  var live = null;         // the take in progress: {stream, recorder, recognition, ...}
+
+  function notice(text) {
+    el.notice.hidden = !text;
+    el.notice.textContent = text || "";
+  }
+
+  function current() { return cases[index]; }
+
+  function render() {
+    var c = current();
+    var total = cases.length;
+    var done = ids.filter(function (id) { return takes.has(id); }).length;
+    var take = c ? takes.get(c.id) : null;
+    var busy = state !== "idle";
+
+    el.counter.textContent = c
+      ? "الجملة " + (index + 1) + " من " + total + " (sentence " + (index + 1) + " of " + total + ")"
+      : "";
+    el.progressText.textContent = "تم تسجيل " + done + " / " + total + " (" + done + " / " + total + " recorded)";
+    el.progress.max = Math.max(total, 1);
+    el.progress.value = done;
+    el.caseId.textContent = c ? "[" + c.id + "]" : "";
+    el.sentence.textContent = c ? c.say : "";
+
+    el.record.hidden = state === "recording";
+    el.stop.hidden = state !== "recording";
+    el.record.disabled = busy || !c || !!take;
+    el.redo.disabled = busy || !c || !take;
+    el.back.disabled = busy || index <= 0;
+    el.next.disabled = busy || index >= total - 1;
+    el.save.disabled = busy || !total;
+    el.stop.disabled = state !== "recording";
+
+    if (state === "recording") {
+      el.status.textContent = "";
+      var dot = document.createElement("span");
+      dot.className = "dot";
+      el.status.appendChild(dot);
+      el.status.appendChild(document.createTextNode("جارٍ التسجيل… (recording)"));
+    } else if (state === "starting") {
+      el.status.textContent = "جارٍ فتح الميكروفون… (opening the microphone)";
+    } else if (state === "stopping") {
+      el.status.textContent = "جارٍ الحفظ… (saving the take)";
+    } else {
+      el.status.textContent = "";
+    }
+
+    if (state === "idle") showTake(take);
+  }
+
+  function showTake(take) {
+    if (take && take.url) {
+      el.player.src = take.url;
+      el.player.hidden = false;
+    } else {
+      el.player.removeAttribute("src");
+      el.player.hidden = true;
+    }
+    if (!take) {
+      el.heard.className = "none";
+      el.heard.textContent = "لا يوجد تسجيل بعد (no take yet)";
+    } else if (take.transcript === null) {
+      el.heard.className = "none";
+      el.heard.textContent = "لا يوجد نص: الصوت محفوظ (no transcript: the audio is kept)";
+    } else {
+      el.heard.className = "";
+      el.heard.textContent = take.transcript;
+    }
+  }
+
+  function dropTake(id) {
+    var old = takes.get(id);
+    if (old && old.url) URL.revokeObjectURL(old.url);
+    takes.delete(id);
+  }
+
+  function stopTracks(stream) {
+    stream.getTracks().forEach(function (t) { t.stop(); });
+  }
+
+  function toBase64(blob) {
+    return new Promise(function (resolve, reject) {
+      var reader = new FileReader();
+      reader.onload = function () {
+        var url = String(reader.result);
+        resolve(url.slice(url.indexOf(",") + 1));   // without the "data:...;base64," prefix
+      };
+      reader.onerror = function () { reject(reader.error); };
+      reader.readAsDataURL(blob);
+    });
+  }
+
+  function pickMime() {
+    var wanted = ["audio/webm;codecs=opus", "audio/mp4"];
+    if (typeof MediaRecorder === "undefined" || !MediaRecorder.isTypeSupported) return "";
+    for (var i = 0; i < wanted.length; i++) {
+      if (MediaRecorder.isTypeSupported(wanted[i])) return wanted[i];
+    }
+    return "";
+  }
+
+  // Web Speech: the transcript is the concatenated final results. Any failure other than "heard
+  // nothing" leaves the transcript null; the audio is recorded either way.
+  function startRecognition(t) {
+    if (!Recognition) {
+      t.speechError = "unsupported";
+      return Promise.resolve();
+    }
+    var recognition = new Recognition();
+    recognition.lang = "ar-EG";
+    recognition.continuous = true;
+    recognition.interimResults = true;
+    t.recognition = recognition;
+    t.finals = [];
+    return new Promise(function (resolve) {
+      recognition.onresult = function (event) {
+        var interim = "";
+        for (var i = event.resultIndex; i < event.results.length; i++) {
+          var r = event.results[i];
+          if (r.isFinal) t.finals.push(r[0].transcript.trim());
+          else interim += r[0].transcript;
+        }
+        if (state === "recording") {
+          el.heard.className = "";
+          el.heard.textContent = t.finals.concat(interim ? [interim] : []).join(" ");
+        }
+      };
+      recognition.onerror = function (event) {
+        if (event.error === "no-speech" || event.error === "aborted") return;
+        t.speechError = event.error || "error";
+        notice("تعذر التعرف على الكلام (" + t.speechError + "): الصوت يُسجَّل بدون نص. (Speech recognition failed (" + t.speechError + "): the audio is still being recorded, with no transcript.)");
+      };
+      recognition.onend = function () {
+        // Chrome ends a session on a pause: carry on while the take is still running.
+        if (state === "recording" && !t.speechError) {
+          try { recognition.start(); return; } catch (e) { t.speechError = "restart"; }
+        }
+        resolve();
+      };
+      try {
+        recognition.start();
+      } catch (e) {
+        t.speechError = "start";
+        resolve();
+      }
+    });
+  }
+
+  async function record() {
+    if (state !== "idle" || !current()) return;
+    notice("");
+    state = "starting";
+    render();
+    var stream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    } catch (e) {
+      state = "idle";
+      notice("تعذر فتح الميكروفون: اسمح به من شريط العنوان ثم أعد المحاولة. (Could not open the microphone: allow it in the address bar and try again.)");
+      render();
+      return;
+    }
+    var id = current().id;
+    var mime = pickMime();
+    var chunks = [];
+    var recorder;
+    try {
+      recorder = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream);
+    } catch (e) {
+      stopTracks(stream);
+      state = "idle";
+      notice("هذا المتصفح لا يسجل الصوت: استخدم Chrome على الحاسوب. (This browser cannot record audio: use desktop Chrome.)");
+      render();
+      return;
+    }
+    var t = { id: id, stream: stream, recorder: recorder, speechError: null, finals: [] };
+    recorder.ondataavailable = function (e) { if (e.data && e.data.size) chunks.push(e.data); };
+    t.recorderDone = new Promise(function (resolve) {
+      recorder.onstop = function () { stopTracks(stream); resolve(); };
+    });
+    recorder.start();
+    t.recognitionDone = startRecognition(t);
+    t.chunks = chunks;
+    t.mime = recorder.mimeType || mime || "audio/webm";
+    live = t;
+    state = "recording";
+    el.heard.className = "none";
+    el.heard.textContent = "…";
+    render();
+    el.stop.focus();
+  }
+
+  async function stop() {
+    if (state !== "recording" || !live) return;
+    var t = live;
+    state = "stopping";
+    render();
+    try { t.recorder.stop(); } catch (e) { stopTracks(t.stream); }
+    if (t.recognition) { try { t.recognition.stop(); } catch (e) { /* already ended */ } }
+    var grace = new Promise(function (resolve) { setTimeout(resolve, 4000); });
+    await Promise.all([t.recorderDone, Promise.race([t.recognitionDone, grace])]);
+    live = null;
+
+    var blob = new Blob(t.chunks, { type: t.mime });
+    if (!blob.size) {
+      state = "idle";
+      notice("لم يُسجَّل أي صوت. أعد المحاولة. (No audio was recorded. Try again.)");
+      render();
+      return;
+    }
+    var data_b64;
+    try {
+      data_b64 = await toBase64(blob);
+    } catch (e) {
+      state = "idle";
+      notice("تعذر قراءة التسجيل. أعد المحاولة. (Could not read the recording. Try again.)");
+      render();
+      return;
+    }
+    var text = t.finals.filter(Boolean).join(" ").trim();
+    var transcript = t.speechError || !text ? null : text;
+    dropTake(t.id);
+    takes.set(t.id, {
+      transcript: transcript,
+      audio: { mime: t.mime, data_b64: data_b64 },
+      url: URL.createObjectURL(blob),
+    });
+    state = "idle";
+    if (t.speechError) {
+      notice("تعذر التعرف على الكلام (" + t.speechError + "): الصوت محفوظ بدون نص. (Speech recognition failed (" + t.speechError + "): the audio is kept, with no transcript.)");
+    } else if (!text) {
+      notice("لم يسمع المتصفح شيئًا: الصوت محفوظ بدون نص. أعد التسجيل إن أردت. (The browser heard nothing: the audio is kept with no transcript. Redo if you like.)");
+    }
+    render();
+  }
+
+  function redo() {
+    var c = current();
+    if (state !== "idle" || !c) return;
+    dropTake(c.id);
+    render();
+    record();
+  }
+
+  function go(step) {
+    if (state !== "idle") return;
+    var next = index + step;
+    if (next < 0 || next >= cases.length) return;
+    index = next;
+    notice("");
+    render();
+  }
+
+  function save() {
+    if (state !== "idle") return;
+    var text = JSON.stringify(buildBundle(ids, takes));
+    var url = URL.createObjectURL(new Blob([text], { type: "application/json" }));
+    var a = document.createElement("a");
+    a.href = url;
+    a.download = "bundle.json";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(function () { URL.revokeObjectURL(url); }, 10000);
+  }
+
+  el.record.addEventListener("click", record);
+  el.stop.addEventListener("click", stop);
+  el.redo.addEventListener("click", redo);
+  el.back.addEventListener("click", function () { go(-1); });
+  el.next.addEventListener("click", function () { go(1); });
+  el.save.addEventListener("click", save);
+  window.addEventListener("beforeunload", function (e) {
+    if (takes.size) { e.preventDefault(); e.returnValue = ""; }
+  });
+
+  fetch("out/cases.json")
+    .then(function (r) {
+      if (!r.ok) throw new Error("HTTP " + r.status);
+      return r.json();
+    })
+    .then(function (list) {
+      cases = list;
+      ids = list.map(function (c) { return c.id; });
+      render();
+    })
+    .catch(function () {
+      el.sentence.textContent = "";
+      notice("تعذر تحميل out/cases.json: شغّل أمر cases --json من README ثم أعد تحميل الصفحة. (Could not load out/cases.json: run the cases --json command from the README, then reload.)");
+      render();
+    });
+  render();
+})();
+</script>
+</body>
+</html>

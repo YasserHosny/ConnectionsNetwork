@@ -1,0 +1,220 @@
+# The voice-add model trial: the owner's steps
+
+This trial decides which Claude model and effort the "add a person by voice" feature uses, and
+whether the browser's own speech recognition is good enough or the gateway should transcribe on the
+server. You record 17 sentences once (in Arabic, about 10 minutes), then one command runs the models
+over them and writes a report.
+
+Everything runs on **your machine**, against a **local** Assistant Gateway and a local Postgres.
+Nothing touches the hosted gateway or its ledger. Spec: section 9 of
+`docs/superpowers/specs/2026-11-27-voice-assistant-design.md`.
+
+**What stays private.** Your recordings (`recordings/`) and everything a run writes (`out/`) stay on
+this machine. Both folders are gitignored: never commit them, never attach them anywhere. The page
+sends nothing over the network, and the trial key is read from the environment, never from a
+command-line argument.
+
+**What it costs.** The plan (step 5) prints the numbers for your own bundle. Expect roughly **$2** for
+a full run with recordings (about $1 of it without recordings, because the sentences are then sent
+once instead of twice), and no more than **$5**: the gateway refuses further calls once the trial app
+has spent `monthly_cap_usd: 5.00` (the `connections-trial` app in
+`apps/assistant-gateway/config/local.yaml`). It is a hard stop, not an estimate.
+
+You need: Docker, `uv`, Python 3, desktop **Chrome** (Web Speech and the recorder are tested there),
+a microphone, and an `ANTHROPIC_API_KEY`. An `OPENAI_API_KEY` is optional (step 7).
+
+Run every command from the **repository root**.
+
+## 1. Start a local Postgres and apply the gateway's migrations
+
+The gateway keeps its spend ledger in Postgres. A throwaway container on a loopback port is enough:
+
+```bash
+docker run -d --name ag-trial-pg -e POSTGRES_PASSWORD=postgres \
+  -p 127.0.0.1:54350:5432 postgres:17
+
+export AG_DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:54350/postgres
+uv run --project apps/assistant-gateway python -m assistant_gateway.migrate
+```
+
+The first run prints `applied: 0001_ledger`; a second one prints `no pending migrations`. (Give the
+database a few seconds to start if the first try cannot connect.)
+
+## 2. Make the trial key and its hash
+
+The runner sends the **key**; the gateway only knows the **sha256 hash** of it (the same scheme as
+`docs/operations/assistant-gateway.md`, step 3). In the shell you will use for steps 3 to 9:
+
+```bash
+export AG_TRIAL_KEY=$(python3 -c "import secrets;print(secrets.token_urlsafe(48))")
+export AG_TRIAL_KEY_HASH=$(printf '%s' "$AG_TRIAL_KEY" | sha256sum | cut -d' ' -f1)
+# local.yaml also requires a hash for the Connections app. Any 64-hex value does, but it must
+# differ from the trial's (the gateway refuses to start when two apps share a hash).
+export AG_CONNECTIONS_KEY_HASH=$(python3 -c "import secrets,hashlib;print(hashlib.sha256(secrets.token_bytes(32)).hexdigest())")
+```
+
+`AG_TRIAL_KEY` is the runner's secret and `AG_TRIAL_KEY_HASH` the gateway's. These keys exist only in
+this shell: close it, and make new ones next time. Read your Anthropic key without echo, so it never
+enters the shell history (add `OPENAI_API_KEY` the same way if you will use step 7):
+
+```bash
+read -rs -p 'Anthropic API key: ' ANTHROPIC_API_KEY; echo
+read -rs -p 'OpenAI API key (Enter to skip): ' OPENAI_API_KEY; echo
+```
+
+Both are shell variables, not exported: only the gateway command below receives them.
+
+Before you rely on a key, the Anthropic Console should have a spend limit on the key's workspace
+(`docs/operations/assistant-gateway.md`, step 4): it is the backstop if anything in this trial is
+wrong.
+
+## 3. Start the gateway locally
+
+Same shell. It runs in the background and logs to `out/` (gitignored):
+
+```bash
+mkdir -p scripts/voice_add_trial/out
+AG_ENV=local AG_CONFIG_PATH=apps/assistant-gateway/config/local.yaml \
+  ANTHROPIC_API_KEY="$ANTHROPIC_API_KEY" OPENAI_API_KEY="$OPENAI_API_KEY" \
+  uv run --project apps/assistant-gateway uvicorn assistant_gateway.main:app \
+  --host 127.0.0.1 --port 8100 > scripts/voice_add_trial/out/gateway.log 2>&1 &
+sleep 5
+curl -s http://127.0.0.1:8100/healthz        # {"status":"ok"}
+```
+
+If it does not answer, read `scripts/voice_add_trial/out/gateway.log`: a refusal to start names the
+cause (a missing `AG_*` variable, two equal hashes). With `OPENAI_API_KEY` empty, only server speech
+(`--speech openai`) is unavailable.
+
+*Docker Compose alternative.* `docker compose up --build assistant-gateway` runs the same gateway in
+a container, with the values in `.env` (`AG_ENV=local`, `AG_DATABASE_URL`, `AG_CONNECTIONS_KEY_HASH`,
+`AG_TRIAL_KEY_HASH`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`; see `.env.example`). Note that a container
+cannot reach a database on the host's `127.0.0.1`, so point its `AG_DATABASE_URL` at a Postgres the
+container can reach. The uvicorn command above avoids that.
+
+## 4. Record the 17 sentences (Chrome)
+
+```bash
+mkdir -p scripts/voice_add_trial/out scripts/voice_add_trial/recordings
+uv run --project apps/api python -m scripts.voice_add_trial.cases --json \
+  > scripts/voice_add_trial/out/cases.json
+python3 -m http.server 8765 --bind 127.0.0.1 --directory scripts/voice_add_trial
+```
+
+The last command stays running, so open a second terminal for later steps (`localhost` matters: Web
+Speech needs a secure context, and `localhost` counts as one). In **desktop Chrome** open
+**http://localhost:8765/record.html**. The page is in Arabic (English in brackets); it shows one
+sentence at a time.
+
+1. Allow the microphone when Chrome asks.
+2. Press **Record** (تسجيل), read the sentence aloud the way you would say it to the app, press
+   **Stop** (إيقاف). The page shows what Chrome heard, and you can play your take back.
+3. Wrong take, or Chrome misheard badly because of noise: **Redo** (إعادة). Do not "fix" a
+   mishearing by speaking unnaturally: the trial is measuring exactly this.
+4. **Next** / **Back** move between sentences. "3 / 17 recorded" is your progress; you can stop and
+   continue in the same tab, but the takes live only in the page's memory: **do not close or reload
+   the tab before saving**.
+5. When all 17 are done press **Save bundle** (حفظ الملف). Chrome downloads `bundle.json`; move it:
+
+   ```bash
+   mv ~/Downloads/bundle.json scripts/voice_add_trial/recordings/bundle.json
+   ```
+
+If a sentence shows "no transcript: the audio is kept" (Chrome's recognition failed, usually
+`network`), the audio is still saved: that case is left out of the browser-transcript numbers and the
+report lists it under its missing transcripts. If most sentences end that way, the report will tell you to try server speech.
+Stop the page's server (Ctrl+C in its terminal) once the bundle is saved.
+
+## 5. Plan: see the cost before spending anything
+
+```bash
+uv run --project apps/api python -m scripts.voice_add_trial.run \
+  --bundle scripts/voice_add_trial/recordings/bundle.json
+```
+
+Without `--yes` the runner sends nothing and exits 0. It prints the number of calls, a **worst case**
+and an **expected** cost:
+
+- the **worst case** assumes every call uses its largest possible input and output. It can be higher
+  than $5, and that is fine: it is an upper bound, not a forecast;
+- the **expected** cost is a rough estimate with the system prompt cached after each setting's first
+  call. This is the number to compare with your budget.
+
+Whatever the plan says, the gateway enforces the $5 trial cap on every call. A run that reaches it
+stops early, is marked **Incomplete**, and still writes its results and report (the settings run
+cheapest first, so the cheap ones are whole).
+
+## 6. A first, cheap check
+
+Before the full run, try one model on the written sentences only (no bundle, so no browser
+transcripts: 17 calls, about $0.1):
+
+```bash
+uv run --project apps/api python -m scripts.voice_add_trial.run --yes --matrix haiku
+```
+
+Then open `scripts/voice_add_trial/out/report.md`. You should see a table with one row, no errors,
+and a **Spend** section with a usage total from the gateway. If you see errors such as
+`auth.unauthenticated` or `unreachable`, fix steps 2 and 3 now, while it is cheap. This run leaves a
+`results.json` behind, which is why the full run in step 7 uses `--overwrite`.
+
+## 7. The full run
+
+```bash
+uv run --project apps/api python -m scripts.voice_add_trial.run \
+  --yes --overwrite --bundle scripts/voice_add_trial/recordings/bundle.json
+```
+
+It tries the four settings from the plan (`haiku`, `sonnet-low`, `sonnet-medium`, `opus-low`), each on
+every sentence as written and as Chrome heard it. It takes a few minutes and rewrites `results.json`
+after every call. Add `--matrix sonnet-low,opus-low` to run fewer settings.
+
+**Server speech (optional).** Add `--speech openai` to also send each recording to OpenAI's
+transcription through the gateway and compare error rates. Do this only with `OPENAI_API_KEY` set in
+step 2, and after checking OpenAI's current per-minute price against `pricing.speech.openai` in
+`apps/assistant-gateway/config/local.yaml`: the value there (`0.006`) is a placeholder, and the
+runner's cost numbers for speech come from it. Change the price in that file and restart the gateway
+(`kill %1`, then repeat step 3) if it is wrong.
+
+## 8. Read the report
+
+Open `scripts/voice_add_trial/out/report.md`. It holds counts, field names, case numbers and gateway
+error codes only: never what you said and never what a model answered.
+
+- **Pick.** The section "Pick" names the cheapest model and effort with no invented fields, no
+  overwritten fields and at least 90% field accuracy on **browser** transcripts, with the cost per
+  case. That is your answer for step 9.
+- **"try server speech".** Nothing passed on browser transcripts, but a setting did on written text:
+  the models are fine and Chrome's recognition is the weak link. Re-run with `--speech openai` (step 7)
+  to compare, and pick server mode in step 9 if its error rate is clearly lower.
+- **"Nothing passes on browser transcripts or on written text".** The report lists the failing cases by
+  field. That is a prompt or model problem to bring back to the team, not something to configure.
+- **Incomplete / "re-run".** The run stopped before finishing (the cap, or the gateway stopped
+  answering), and a setting with turns not run is not eligible for the pick. The $5 cap is monthly and
+  already partly spent: either raise `connections-trial` `monthly_cap_usd` in `local.yaml` (placeholder
+  value; restart the gateway) or start from a fresh ledger (`docker rm -f ag-trial-pg`, then step 1
+  again). Then re-run with `--overwrite` and only the unfinished settings in `--matrix`.
+- **Spend.** The usage total at the end is the gateway's own count for the month. It is the true
+  figure, including calls where a model answered unusably (which providers still bill).
+
+## 9. Apply the result
+
+1. In `apps/assistant-gateway/config/production.yaml`, under `apps.connections.use_cases.person_add`,
+   set `model` and `effort` to the pick (for `claude-haiku-4-5` leave `effort` as it is: it is ignored
+   by models without effort), and set `speech` to `{mode: browser, language: ar-EG}`, or, when server
+   speech won, `{mode: server, provider: openai}` (the provider needs its entry under `providers`
+   and a price under `pricing.speech`).
+2. Commit that change (a normal PR, as in `docs/operations/assistant-gateway.md`, step 6). Do not
+   commit anything from `out/` or `recordings/`.
+3. Note the numbers (the picked setting, its accuracy and cost per case, and the speech result) in
+   `docs/superpowers/assistant-gateway-followups.md`.
+
+## Clean up
+
+```bash
+kill %1                                   # the gateway (same shell as step 3)
+docker rm -f ag-trial-pg                  # the trial's Postgres and its ledger
+rm -rf scripts/voice_add_trial/recordings scripts/voice_add_trial/out   # your voice, when you are done
+```
+
+Close the shell, or `unset AG_TRIAL_KEY AG_TRIAL_KEY_HASH AG_CONNECTIONS_KEY_HASH ANTHROPIC_API_KEY OPENAI_API_KEY`.

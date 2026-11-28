@@ -330,3 +330,26 @@ def start_state(cases: TrialCases, case: TurnCase) -> tuple[FormState, list[str]
         history.append(Turn(utterance=before.say, reply=after.history_reply))
     declined = list(chain[-2].declined) if len(chain) > 1 else []
     return form, declined, history
+
+
+def main(argv: list[str] | None = None) -> int:
+    """`--json`: print `[{"id", "say"}]` for record.html (UTF-8, Arabic left as Arabic)."""
+    import argparse
+    import json
+    import sys
+
+    parser = argparse.ArgumentParser(
+        prog="python -m scripts.voice_add_trial.cases",
+        description="Print the trial sentences for the recording page.",
+    )
+    parser.add_argument("--json", action="store_true", required=True, help="print [{id, say}]")
+    parser.parse_args(argv)
+    listed = [{"id": c.id, "say": c.say} for c in load_cases(CASES_PATH).cases]
+    sys.stdout.buffer.write(
+        json.dumps(listed, ensure_ascii=False, indent=2).encode("utf-8") + b"\n"
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

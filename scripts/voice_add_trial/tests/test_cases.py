@@ -260,3 +260,21 @@ def test_start_state_uses_the_first_alternative(write_cases: Writer) -> None:
     ]
     assert form.contacts[0].value == "01012345678"
     assert form.socialLinks[0].url == "https://linkedin.com/in/x"
+
+
+def test_json_entry_point_prints_id_and_say_for_every_case(committed: TrialCases) -> None:
+    import json
+    import subprocess
+    import sys
+
+    root = Path(__file__).parents[3]
+    out = subprocess.run(
+        [sys.executable, "-m", "scripts.voice_add_trial.cases", "--json"],
+        cwd=root,
+        capture_output=True,
+        check=True,
+    ).stdout
+    listed = json.loads(out.decode("utf-8"))
+    assert listed == [{"id": c.id, "say": c.say} for c in committed.cases]
+    # Arabic stays Arabic, not \uXXXX escapes.
+    assert "\\u" not in out.decode("utf-8")

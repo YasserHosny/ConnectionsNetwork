@@ -1,0 +1,203 @@
+"""Regrading a run's stored answers, and rebuilding its report, with no gateway calls."""
+
+from __future__ import annotations
+
+import json
+import socket
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+import yaml
+
+from scripts.voice_add_trial import regrade, report
+from scripts.voice_add_trial.cases import CASES_PATH
+from scripts.voice_add_trial.run import main as run_main
+from scripts.voice_add_trial.tests.test_run import TRIAL_KEY, FakeClock, FakeGateway
+
+KARIM = {"changes": {"nameAr": "كريم"}, "reply": "علاقتك بيه إيه؟", "declined": []}
+
+
+def run_trial(out: Path, fake: FakeGateway) -> dict[str, Any]:
+    """A written-only haiku run against the fake gateway; returns results.json."""
+    clock = FakeClock()
+    code = run_main(
+        ["--yes", "--out", str(out), "--matrix", "haiku"],
+        transport=fake.transport,
+        clock=clock,
+        sleep=clock.sleep,
+        environ={"AG_TRIAL_KEY": TRIAL_KEY},
+    )
+    assert code == 0
+    return load(out / "results.json")
+
+
+def load(path: Path) -> dict[str, Any]:
+    doc: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
+    return doc
+
+
+def edited_cases(tmp_path: Path, **edits: dict[str, Any]) -> Path:
+    """cases.yaml with some cases' keys replaced: edits={"3": {"say": ...}} and so on."""
+    doc = yaml.safe_load(CASES_PATH.read_text(encoding="utf-8"))
+    for case in doc["cases"]:
+        for key, value in edits.get(case["id"], {}).items():
+            if key == "expect":
+                case["expect"].update(value)
+            else:
+                case[key] = value
+    path = tmp_path / "edited.yaml"
+    path.write_text(yaml.safe_dump(doc, allow_unicode=True), encoding="utf-8")
+    return path
+
+
+def row_of(results: dict[str, Any], case_id: str) -> dict[str, Any]:
+    (row,) = [r for r in results["extraction"] if r["case_id"] == case_id]
+    return row
+
+
+def no_network(monkeypatch: pytest.MonkeyPatch) -> None:
+    """From here on, reaching any host, real or fake, fails the test."""
+
+    def refuse(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError("regrade tried to reach the network")
+
+    monkeypatch.setattr(socket.socket, "connect", refuse)
+    monkeypatch.setattr(socket, "create_connection", refuse)
+    monkeypatch.setattr(httpx.Client, "send", refuse)
+
+
+def test_regrade_after_changing_an_expectation_changes_the_grade(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fake = FakeGateway()
+    fake.output = KARIM
+    before = run_trial(tmp_path, fake)
+    assert row_of(before, "3")["grade"]["wrong"] == []
+    report_before = (tmp_path / "report.md").read_text(encoding="utf-8")
+
+    cases = edited_cases(tmp_path, **{"3": {"expect": {"nameAr": ["كريم سمير"]}}})
+    calls = len(fake.requests)
+    no_network(monkeypatch)
+    assert regrade.main([str(tmp_path / "results.json"), "--cases", str(cases)]) == 0
+
+    after = load(tmp_path / "results.json")
+    assert row_of(after, "3")["grade"]["wrong"] == ["nameAr"]
+    assert row_of(after, "3")["draft"] == row_of(before, "3")["draft"]
+    assert (tmp_path / "report.md").read_text(encoding="utf-8") != report_before
+    assert len(fake.requests) == calls
+    # Case 4 starts from case 3's expected end state, so the model saw another start: say so.
+    assert after["regraded"]["inputs_changed"] == ["4"]
+    assert "4" in capsys.readouterr().err
+
+
+def test_regrade_grades_from_the_start_the_model_saw(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = FakeGateway()
+    fake.output = {"changes": {}, "reply": "تمام.", "declined": []}
+    before = run_trial(tmp_path, fake)
+    cases = edited_cases(tmp_path, **{"3": {"expect": {"nameAr": ["كريم سمير"]}}})
+    no_network(monkeypatch)
+    regrade.main([str(tmp_path / "results.json"), "--cases", str(cases)])
+    four = row_of(load(tmp_path / "results.json"), "4")
+    # Graded from the stored start (nameAr كريم), the empty answer overwrote nothing.
+    assert four["start"] == row_of(before, "4")["start"] and four["grade"]["overwritten"] == []
+
+
+def test_a_changed_sentence_is_named_as_an_input_change(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run_trial(tmp_path, FakeGateway())
+    cases = edited_cases(tmp_path, **{"7": {"say": "رقمه صفر واحد."}})
+    no_network(monkeypatch)
+    regrade.main([str(tmp_path / "results.json"), "--cases", str(cases)])
+    regraded = load(tmp_path / "results.json")["regraded"]
+    assert regraded["inputs_changed"] == ["7"]
+    text = (tmp_path / "report.md").read_text(encoding="utf-8")
+    assert "Inputs changed" in text and "رقمه" not in text
+
+
+def test_regrade_with_the_same_cases_changes_no_grade(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = FakeGateway()
+    fake.output = KARIM
+    before = run_trial(tmp_path, fake)
+    no_network(monkeypatch)
+    assert regrade.main([str(tmp_path / "results.json")]) == 0
+    after = load(tmp_path / "results.json")
+    assert after["extraction"] == before["extraction"]
+    assert after["regraded"]["inputs_changed"] == [] and after["regraded"]["rows"] == len(
+        before["extraction"]
+    )
+
+
+def test_regrade_recomputes_the_totals_of_failed_turns(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = FakeGateway()
+    fake.llm_error = (502, "provider_bad_output")
+    before = run_trial(tmp_path, fake)
+    cases = edited_cases(tmp_path, **{"3": {"expect": {"nameAr": "any"}}})
+    no_network(monkeypatch)
+    regrade.main([str(tmp_path / "results.json"), "--cases", str(cases)])
+    old, new = row_of(before, "3"), row_of(load(tmp_path / "results.json"), "3")
+    assert new["grade"] is None and new["fields_total"] == old["fields_total"] - 1
+
+
+def test_rows_without_a_stored_draft_keep_their_grade(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fake = FakeGateway()
+    fake.output = KARIM
+    run_trial(tmp_path, fake)
+    path = tmp_path / "results.json"
+    doc = load(path)
+    for r in doc["extraction"]:
+        del r["draft"]  # a results.json from before drafts were stored
+    path.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
+    cases = edited_cases(tmp_path, **{"3": {"expect": {"nameAr": ["كريم سمير"]}}})
+    no_network(monkeypatch)
+    assert regrade.main([str(path), "--cases", str(cases)]) == 0
+    after = load(path)
+    assert row_of(after, "3")["grade"]["wrong"] == []
+    assert after["regraded"]["kept"] == len(doc["extraction"])
+    assert "no stored draft" in capsys.readouterr().err
+
+
+def test_a_case_missing_from_the_cases_file_exits_2(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    run_trial(tmp_path, FakeGateway())
+    path = tmp_path / "results.json"
+    doc = load(path)
+    doc["extraction"][0]["case_id"] = "99"
+    path.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
+    no_network(monkeypatch)
+    assert regrade.main([str(path)]) == 2
+    assert "99" in capsys.readouterr().err
+    assert load(path) == doc  # left as it was
+
+
+def test_regrade_of_a_missing_file_exits_2(tmp_path: Path) -> None:
+    assert regrade.main([str(tmp_path / "nothing.json")]) == 2
+
+
+def test_report_main_rebuilds_the_report_next_to_results(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run_trial(tmp_path, FakeGateway())
+    first = (tmp_path / "report.md").read_text(encoding="utf-8")
+    (tmp_path / "report.md").unlink()
+    no_network(monkeypatch)
+    assert report.main([str(tmp_path / "results.json")]) == 0
+    assert (tmp_path / "report.md").read_text(encoding="utf-8") == first
+
+
+def test_report_main_of_a_missing_or_broken_file_exits_2(tmp_path: Path) -> None:
+    assert report.main([str(tmp_path / "nothing.json")]) == 2
+    broken = tmp_path / "results.json"
+    broken.write_text("{not json", encoding="utf-8")
+    assert report.main([str(broken)]) == 2

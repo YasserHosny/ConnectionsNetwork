@@ -4,6 +4,11 @@
     pick(summary) -> Pick           the Global Constraints pick rule
     write(results, out_dir) -> Path report.md, stable for a given results.json
 
+Rebuild report.md from a results.json at no cost (it goes next to the file):
+
+    uv run --project apps/api python -m scripts.voice_add_trial.report \
+        scripts/voice_add_trial/out/results.json
+
 How the numbers are made:
 - accuracy is micro-averaged: Σcorrect / Σtotal over the turns, positive items only (grade.py),
   so a turn with nothing to fill (total 0) adds nothing;
@@ -19,14 +24,18 @@ overwritten = 0 and field accuracy >= 90% on browser rows; ties go to the lower 
 model id. Nothing passing on browser rows but something on written rows means: try server speech.
 With no browser rows at all, the pick is made on written rows, with a "no recordings" note.
 
-The report prints counts, field names, case ids and gateway error codes only: never a transcript
-or a model reply (results.json holds neither; anything else in it is ignored).
+The report prints counts, field names, case ids, gateway error codes and per-case error rates
+only: never a transcript, a model reply or any other answer text. results.json keeps each row's
+parsed answer (`draft`) for regrade.py; the report reads nothing from it.
 """
 
 from __future__ import annotations
 
+import argparse
+import json
 import math
 import re
+import sys
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from decimal import Decimal
@@ -421,6 +430,17 @@ def _header(results: Mapping[str, Any]) -> list[str]:
             "answering). A setting with turns not run is not eligible for the pick: re-run it.",
             "",
         ]
+    regraded = results.get("regraded")
+    if isinstance(regraded, Mapping):
+        changed = [str(c) for c in regraded.get("inputs_changed") or []]
+        if changed:
+            lines += [
+                f"> **Inputs changed** since the run for cases {', '.join(changed)}: their "
+                "sentence, start form, history or the vocabulary is not what the model was given. "
+                "Their answers are graded against the current cases, but re-run them to measure "
+                "the new inputs.",
+                "",
+            ]
     matrix = ", ".join(
         f"{m.get('name', '?')} = {label((m['model'], m['effort']))}"
         for m in results.get("matrix") or []
@@ -433,9 +453,13 @@ def _header(results: Mapping[str, Any]) -> list[str]:
         f"- Sources: {', '.join(results.get('sources') or []) or 'none'}",
         "- Cases without a browser transcript (written only): "
         + (", ".join(str(c) for c in missing) or "none"),
-        "",
     ]
-    return lines
+    if isinstance(regraded, Mapping):
+        lines.append(
+            f"- Regraded: {regraded.get('at') or 'unknown'}, with the cases and grader of that "
+            "time (no new calls)"
+        )
+    return [*lines, ""]
 
 
 METHOD = [
@@ -599,6 +623,14 @@ def _pick(summary: Summary) -> list[str]:
     return ["## Pick", "", f"**Choice:** {choice}", "", p.reason, ""]
 
 
+def load_results(path: Path) -> dict[str, Any]:
+    """A results.json document; ValueError when it is not one, OSError when it cannot be read."""
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(doc, dict) or not isinstance(doc.get("extraction", []), list):
+        raise ValueError("not a results.json document")
+    return doc
+
+
 def write(results: dict[str, Any], out_dir: Path) -> Path:
     """Write `out_dir/report.md` for a results.json document and return its path."""
     summary = summarise(results)
@@ -615,3 +647,23 @@ def write(results: dict[str, Any], out_dir: Path) -> Path:
     path = out_dir / "report.md"
     path.write_text("\n".join(lines), encoding="utf-8")
     return path
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    p = argparse.ArgumentParser(
+        prog="python -m scripts.voice_add_trial.report",
+        description="Rebuild report.md (next to results.json) from a trial run's results.json.",
+    )
+    p.add_argument("results", type=Path, help="the run's results.json")
+    args = p.parse_args(argv)
+    try:
+        results = load_results(args.results)
+    except (OSError, ValueError) as e:
+        print(f"Cannot read {args.results}: {e}", file=sys.stderr)
+        return 2
+    print(f"Report: {write(results, args.results.parent)}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

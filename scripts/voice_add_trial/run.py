@@ -13,8 +13,11 @@ exits 0. With `--yes`, in order:
    sends the bundle's transcript, when the bundle has one (otherwise the case is listed under
    `missing_transcripts`). Each turn starts from `start_state`; earlier turns in the history are
    the cases' written sentences.
-Settings run cheapest first. `results.json` is rewritten (atomically) after every call, so a
-crash loses nothing; a `--yes` run refuses to replace an existing one without `--overwrite`. When
+Settings run cheapest first. `results.json` is rewritten (atomically, through a temporary file of
+its own) after every call, so a crash loses nothing; a `--yes` run refuses to replace an existing
+one without `--overwrite`. A `--yes` run owns its `--out` directory: it creates `.run.lock` there
+(pid and start time) before anything else, refuses (exit 2) when one is already there, and removes
+it when it ends. When
 the budget runs out, three calls in a row find the gateway unreachable, or five calls in a row get
 the same infra error code (`provider_unavailable` when the gateway has no provider key, say), the
 run stops, is marked `incomplete` (with the reason in `stopped`), and still writes its results and
@@ -38,8 +41,8 @@ therefore holds what the models answered: it stays on this machine (`out/` is gi
 report.md never prints it.
 
 Exit codes: 0 done (or planned), 1 stopped early (`incomplete`), 2 cannot run (no key, a bad
-bundle, results.json already there, the gateway unreachable or refusing the key on the first
-call).
+bundle, another run holding `--out`, results.json already there, the gateway unreachable or
+refusing the key on the first call).
 """
 
 from __future__ import annotations
@@ -50,6 +53,7 @@ import json
 import os
 import re
 import sys
+import tempfile
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass
@@ -342,11 +346,47 @@ def _print_plan(
 
 
 def save_results(results: Mapping[str, Any], path: Path) -> None:
-    """Replace `path` in one step, so a crash leaves the previous complete file."""
+    """Replace `path` in one step, so a crash leaves the previous complete file.
+
+    Each write goes through its own temporary file next to `path`, so two writers never share one.
+    """
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(json.dumps(results, ensure_ascii=False, indent=1), encoding="utf-8")
-    os.replace(tmp, path)
+    with tempfile.NamedTemporaryFile(
+        "w", encoding="utf-8", dir=path.parent, prefix=path.name + ".", suffix=".tmp", delete=False
+    ) as f:
+        tmp = Path(f.name)
+    try:
+        tmp.write_text(json.dumps(results, ensure_ascii=False, indent=1), encoding="utf-8")
+        os.replace(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
+LOCK_NAME = ".run.lock"
+
+
+def _lock(out_dir: Path) -> Path | None:
+    """Take `out_dir` for this run (`.run.lock`, created only if absent), or None: it is taken.
+
+    The lock records this process's pid and start time; main removes it when the run ends.
+    """
+    out_dir.mkdir(parents=True, exist_ok=True)
+    path = out_dir / LOCK_NAME
+    try:
+        fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    except FileExistsError:
+        print(
+            f"Another run is using {out_dir} ({path} is there). Wait for it to finish, or use "
+            f"another --out. If no run is going (it crashed or was killed), check that the pid "
+            f"in {path} is gone, then clear it: rm {path}",
+            file=sys.stderr,
+        )
+        return None
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        started = datetime.now(UTC).isoformat(timespec="seconds")
+        json.dump({"pid": os.getpid(), "started_at": started}, f)
+    return path
 
 
 def _write(results: Mapping[str, Any], out_dir: Path) -> None:
@@ -476,6 +516,27 @@ def main(
         _print_plan(jobs, len(audios), args.speech, args.speech_price)
         return 0
 
+    lock = _lock(args.out)
+    if lock is None:
+        return 2
+    try:
+        return _run(args, env, cases, bundle, jobs, audios, transport, clock, sleep)
+    finally:
+        lock.unlink(missing_ok=True)
+
+
+def _run(
+    args: argparse.Namespace,
+    env: Mapping[str, str],
+    cases: TrialCases,
+    bundle: Mapping[str, BundleItem],
+    jobs: Sequence[Job],
+    audios: Sequence[tuple[TurnCase, BundleAudio]],
+    transport: httpx.BaseTransport | None,
+    clock: Callable[[], float],
+    sleep: Callable[[float], None],
+) -> int:
+    """A `--yes` run, with the output directory's lock held (main)."""
     if (args.out / "results.json").exists() and not args.overwrite:
         print(
             f"{args.out / 'results.json'} is already there. Move it away, or pass --overwrite.",

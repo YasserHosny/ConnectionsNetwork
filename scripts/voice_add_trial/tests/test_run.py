@@ -887,3 +887,91 @@ def test_the_readme_says_which_speech_rate_bills_and_which_estimates() -> None:
     readme = (Path(__file__).parents[1] / "README.md").read_text(encoding="utf-8")
     assert "the runner's cost numbers for speech come from it" not in readme
     assert "--speech-price" in readme and "pricing.speech.openai" in readme
+
+
+def test_a_second_run_on_the_same_out_dir_refuses_and_overwrites_nothing(
+    capsys: pytest.CaptureFixture[str], clock: FakeClock, tmp_path: Path
+) -> None:
+    first = FakeGateway()
+    second = FakeGateway()
+    codes: list[int] = []
+    argv = ["--yes", "--out", str(tmp_path), "--matrix", "haiku"]
+    env = {"AG_TRIAL_KEY": TRIAL_KEY}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v1/llm/messages" and len(first.llm_bodies) == 3 and not codes:
+            # The first run is mid-way (3 answers saved): a second run starts on the same dir.
+            lock = json.loads((tmp_path / ".run.lock").read_text(encoding="utf-8"))
+            assert lock["pid"] > 0 and lock["started_at"]
+            codes.append(
+                main(argv, transport=second.transport, clock=clock, sleep=clock.sleep, environ=env)
+            )
+            codes.append(
+                main(
+                    [*argv, "--overwrite"],
+                    transport=second.transport,
+                    clock=clock,
+                    sleep=clock.sleep,
+                    environ=env,
+                )
+            )
+        return first.handler(request)
+
+    code = main(
+        argv, transport=httpx.MockTransport(handler), clock=clock, sleep=clock.sleep, environ=env
+    )
+    assert codes == [2, 2] and second.requests == []
+    assert code == 0
+    r = json.loads((tmp_path / "results.json").read_text(encoding="utf-8"))
+    assert len(r["extraction"]) == len(CASES.cases)  # the first run's answers, all of them
+    err = capsys.readouterr().err
+    assert ".run.lock" in err and "another run" in err.lower()
+    assert not (tmp_path / ".run.lock").exists()  # released at the end
+
+
+def test_a_stale_lock_refuses_and_says_how_to_clear_it(
+    capsys: pytest.CaptureFixture[str], run: Runner, fake: FakeGateway, tmp_path: Path
+) -> None:
+    (tmp_path / ".run.lock").write_text('{"pid": 1, "started_at": "x"}', encoding="utf-8")
+    code, r = run("--yes", "--overwrite")
+    assert code == 2 and r is None and fake.requests == []
+    err = capsys.readouterr().err
+    assert "rm " in err and ".run.lock" in err
+    assert (tmp_path / ".run.lock").exists()  # someone else's: never removed by the refusal
+
+
+def test_the_lock_is_released_on_a_refusal_and_on_a_crash(
+    run: Runner, fake: FakeGateway, tmp_path: Path
+) -> None:
+    code, _ = run("--yes", environ={})  # no key
+    assert code == 2 and not (tmp_path / ".run.lock").exists()
+    fake.crash_after = 2
+    with pytest.raises(RuntimeError):
+        run("--yes")
+    assert not (tmp_path / ".run.lock").exists()
+
+
+def test_the_plan_takes_no_lock(run: Runner, tmp_path: Path) -> None:
+    (tmp_path / ".run.lock").write_text("{}", encoding="utf-8")
+    code, _ = run()
+    assert code == 0
+
+
+def test_each_checkpoint_goes_through_its_own_temporary_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    moved: list[tuple[Path, Path]] = []
+    real = run_module.os.replace
+
+    def spy(src: str | Path, dst: str | Path) -> None:
+        moved.append((Path(src), Path(dst)))
+        real(src, dst)
+
+    monkeypatch.setattr(run_module.os, "replace", spy)
+    path = tmp_path / "results.json"
+    run_module.save_results({"n": 1}, path)
+    run_module.save_results({"n": 2}, path)
+    (a, _), (b, _) = moved
+    assert a != b and a.parent == b.parent == tmp_path
+    assert json.loads(path.read_text(encoding="utf-8")) == {"n": 2}
+    assert not list(tmp_path.glob("*.tmp"))

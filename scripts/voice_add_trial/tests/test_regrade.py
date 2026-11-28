@@ -277,3 +277,15 @@ def test_a_case_removed_since_the_run_is_reported(
     assert load(path)["regraded"]["removed"] == ["99"]
     text = (tmp_path / "report.md").read_text(encoding="utf-8")
     assert "Cases removed since the run" in text and "99" in text
+
+
+def test_regrade_refuses_while_a_run_holds_the_out_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    run_trial(tmp_path, FakeGateway())
+    path = tmp_path / "results.json"
+    before = path.read_text(encoding="utf-8")
+    (tmp_path / ".run.lock").write_text('{"pid": 1}', encoding="utf-8")
+    no_network(monkeypatch)
+    assert regrade.main([str(path)]) == 2
+    assert path.read_text(encoding="utf-8") == before and ".run.lock" in capsys.readouterr().err

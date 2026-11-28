@@ -25,7 +25,7 @@ refuses: those rows cannot be graded). A grading exception on a row keeps the ro
 with `grade_error` (the class name) and `failure: "model"`, as in run.py.
 
 Exit codes: 0 done, 2 cannot (no such file, not JSON, a case the cases file does not have, a bad
-cases file).
+cases file, a run holding the directory: its `.run.lock` is there).
 """
 
 from __future__ import annotations
@@ -53,7 +53,7 @@ from scripts.voice_add_trial.cases import (
     start_state,
 )
 from scripts.voice_add_trial.grade import grade_turn
-from scripts.voice_add_trial.run import cases_with_items, input_sha256, save_results
+from scripts.voice_add_trial.run import LOCK_NAME, cases_with_items, input_sha256, save_results
 
 
 class RegradeError(ValueError):
@@ -176,6 +176,14 @@ def _parser() -> argparse.ArgumentParser:
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = _parser().parse_args(argv)
+    lock = args.results.parent / LOCK_NAME
+    if lock.exists():
+        print(
+            f"Cannot regrade {args.results}: a run is using that directory ({lock} is there). "
+            "Wait for it to finish; if none is going, see run.py's message on clearing the lock.",
+            file=sys.stderr,
+        )
+        return 2
     try:
         results = report.load_results(args.results)
         regraded = regrade(results, load_cases(args.cases))

@@ -221,6 +221,11 @@ every sentence as written and as Chrome heard it. It takes **10–20 minutes** (
 time) and rewrites `results.json` after every call. Add
 `--matrix sonnet-low,opus-low` to run fewer settings.
 
+While it runs it holds `out/` with a lock file, `out/.run.lock`: a second run (or a regrade) on
+the same directory refuses to start, so two runs never overwrite each other's paid answers. Use
+another `--out` for a parallel run. If a run was killed and left the lock behind, the refusal says
+how to clear it (check that no run is going, then delete the file).
+
 **Server speech (recommended when you have an OpenAI key).** Add `--speech openai` to this first
 full run to also send each recording to OpenAI's transcription through the gateway, so the report
 compares its error rate with Chrome's from the start (17 short calls, about $0.11 at the placeholder

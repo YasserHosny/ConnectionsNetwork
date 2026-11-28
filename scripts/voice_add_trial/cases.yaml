@@ -6,13 +6,20 @@
 # described in cases.py. In short, per form field:
 #   [a, b]              acceptable values (text: equal after normalize; lists: the exact set)
 #   {contains: [a, b]}  the text contains any one of these after normalize
+#   {values: [a], or_ask: true}
+#                       matches the values, OR stays empty and the reply asks for it (fields
+#                       with a required or important tier name only)
 #   empty               must stay empty (filling it counts as "invented")
 #   any                 don't care
 #   (no key)            carried in from start_from; the "overwritten" check covers it
 #
-# Every field the spec's Expect column does not mention is `empty`. connectionNote, headline and
-# adminNotes are `empty` unless the case says otherwise. Judgement calls where the spec is silent
-# are marked "JUDGEMENT:".
+# `declined` is graded as an EXACT set: a field missing from it, or one added that the admin did
+# not decline, is wrong.
+#
+# Every field the spec's Expect column does not mention is `empty`, except where a rule-following
+# answer could fill it (those are `any`, each with a JUDGEMENT comment). connectionNote, headline
+# and adminNotes are `empty` unless the case says otherwise. Judgement calls where the spec is
+# silent are marked "JUDGEMENT:".
 #
 # `say` is copied verbatim from the spec (its "(after N)" marker is `start_from`). Every case is
 # connected to the admin (connected_to_admin defaults to true). reply_asks / reply_not_asks use
@@ -36,8 +43,7 @@ cases:
       strength: [strong]
       connectionNote: empty
       headline: empty
-      # JUDGEMENT: organization is not in the spec's Expect column but is stated ("في فودافون") and
-      # shown in spec 8.1. No Latin "Vodafone": that would be a transliteration.
+      # JUDGEMENT: the said form only; no Latin "Vodafone": that would be a transliteration.
       organization: [فودافون]
       # JUDGEMENT: only the words said; no "مهندس سوفتوير" or English renderings.
       profession: [مهندس برمجيات]
@@ -141,17 +147,18 @@ cases:
       strength: empty
       connectionNote: empty
       headline: empty
-      # JUDGEMENT: the clinic has no name, so organization stays empty.
-      organization: empty
+      # JUDGEMENT: any. The clinic has no name, but the prompt's organization definition covers
+      # "the business the person owns", so "عيادة خاصة" there follows the rules.
+      organization: any
       profession: [طبيبة أسنان, دكتورة أسنان]
       seniority: [business_owner]  # "عندها عيادة خاصة": owns a practice
       availableFor: [offers_service]
       city: [القاهرة, المعادي]
       country: empty
       adminNotes: empty
-      # JUDGEMENT: empty, as the spec does not list a skill. A profession is not a trade or
-      # activity in the prompt's sense, so "طب أسنان" as a skill counts as invented.
-      skills: empty
+      # JUDGEMENT: any. The spec lists no skill, but reading dentistry as the trade she
+      # practises (a stated skill under prompt rule 5, e.g. "طب أسنان") is plausible.
+      skills: any
       industries: empty
       socialLinks: empty
       contacts: empty
@@ -164,12 +171,15 @@ cases:
       nameAr: empty  # no transliteration
       nameLatin: [Sara Mostafa]
       strength: [normal]
-      # JUDGEMENT: empty. "normal friends" says how close they are (strength), not where or how
-      # they met; the spec does not list a connectionNote here.
-      connectionNote: empty
+      # JUDGEMENT: any. The prompt's rule 4 sends how they know each other ("an old friend")
+      # to connectionNote, so writing "friends" there follows the rules; the spec does not test
+      # it either way.
+      connectionNote: any
       headline: empty
       organization: empty
-      profession: [UX designer]  # without "freelance": that is availableFor
+      # JUDGEMENT: "freelance UX designer" added, as the words said; "freelance" is also
+      # availableFor, but keeping it in the title is not wrong.
+      profession: [UX designer, freelance UX designer]
       seniority: empty
       availableFor: [freelance]
       city: empty
@@ -369,8 +379,10 @@ cases:
       # stated ("خالد مدرب كاراتيه").
       nameAr: [خالد]
       nameLatin: empty
-      # The spec: "strength strong, or asks (both pass)". Strength is not a reply check either.
-      strength: any
+      # The spec: "strength strong, or asks (both pass)". So strong, or left empty with a reply
+      # that asks for it; normal, weak, or empty without asking, fail. Not in reply_asks, since
+      # setting strong needs no ask.
+      strength: {values: [strong], or_ask: true}
       connectionNote: {contains: [الجامعة, جامعة, university]}
       headline: empty
       organization: empty
@@ -398,9 +410,12 @@ cases:
       strength: empty
       connectionNote: empty
       headline: empty
-      organization: empty  # the factory has no name
-      # JUDGEMENT: empty. No job title or trade is said; "صاحب مصنع ملابس" would be composed.
-      profession: empty
+      # JUDGEMENT: any. The factory has no name, but the prompt's organization definition
+      # covers "the business the person owns", so "مصنع ملابس" there follows the rules.
+      organization: any
+      # JUDGEMENT: any. No job title is said, but "صاحب مصنع ملابس" is a plausible short title
+      # for what he does for a living.
+      profession: any
       seniority: [business_owner]
       availableFor: [partner_seeking]  # making goods is not offers_service
       city: [المحلة الكبرى, المحلة]

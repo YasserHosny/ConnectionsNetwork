@@ -90,9 +90,11 @@ def test_a_first_turn_starts_from_an_empty_form(committed: TrialCases) -> None:
     assert form == FormState() and declined == [] and history == []
 
 
-def test_case_14_takes_strength_either_way_and_checks_the_note(committed: TrialCases) -> None:
+def test_case_14_takes_strong_or_an_ask_and_checks_the_note(committed: TrialCases) -> None:
     fourteen = by_id(committed, "14")
-    assert fourteen.expect["strength"].kind == "any"
+    strength = fourteen.expect["strength"]
+    assert strength.kind == "values" and strength.values == (Strength.strong,)
+    assert strength.or_ask
     assert "strength" not in fourteen.reply_asks
     note = fourteen.expect["connectionNote"]
     assert note.kind == "contains" and "الجامعة" in note.values
@@ -186,6 +188,21 @@ def test_contains_is_for_text_fields_only(write_cases: Writer) -> None:
     assert load_cases(write_cases([ok])).cases[0].expect["connectionNote"].values == ("الجامعة",)
     with pytest.raises(CasesError, match="strength"):
         load_cases(write_cases([case("1", {"strength": {"contains": ["strong"]}})]))
+
+
+def test_or_ask_is_for_values_on_fields_with_a_tier_name(write_cases: Writer) -> None:
+    ok = case("1", {"strength": {"values": ["strong"], "or_ask": True}})
+    strength = load_cases(write_cases([ok])).cases[0].expect["strength"]
+    assert strength.kind == "values" and strength.values == (Strength.strong,) and strength.or_ask
+    plain = load_cases(write_cases([case("1", {"strength": {"values": ["strong"]}})]))
+    assert not plain.cases[0].expect["strength"].or_ask
+    assert not load_cases(write_cases([case("1")])).cases[0].expect["nameAr"].or_ask
+    with pytest.raises(CasesError, match="city"):
+        load_cases(write_cases([case("1", {"city": {"values": ["شبرا"], "or_ask": True}})]))
+    with pytest.raises(CasesError, match="strength"):  # or_ask goes with values only
+        load_cases(write_cases([case("1", {"strength": {"contains": ["s"], "or_ask": True}})]))
+    with pytest.raises(CasesError, match="strength"):
+        load_cases(write_cases([case("1", {"strength": {"values": ["strong"], "or_ask": 1}})]))
 
 
 def test_declined_and_reply_names_are_checked(write_cases: Writer) -> None:

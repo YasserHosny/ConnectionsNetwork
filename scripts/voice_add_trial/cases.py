@@ -12,6 +12,9 @@ expectation (`Expect`) for the form's state after the turn:
   - `contacts`, `socialLinks`: the exact set of `{kind, value}` / `{kind, url}` items;
 - `{contains: [...]}` (text fields only): the field must contain any one of these after
   `normalize`;
+- `{values: [...], or_ask: true}` (fields with a required or important tier name only, see
+  `TIER_OF`): correct when the field matches `values`, or when it is empty and the reply asks for
+  it. The grader does the reply check;
 - `empty`: the field must stay empty;
 - `any`: don't care.
 
@@ -59,6 +62,16 @@ ANY = "any"
 EMPTY = "empty"
 # Tier names a reply may be checked for (spec 8.4): the required and the important ones.
 ASKABLE = (*REQUIRED, *IMPORTANT)
+# The tier name of each form field that has one: what a reply asks for when the field is missing.
+TIER_OF = {
+    "nameAr": "name",
+    "nameLatin": "name",
+    "strength": "strength",
+    "profession": "profession",
+    "skills": "skills",
+    "contacts": "phone",
+}
+assert set(TIER_OF.values()) == set(ASKABLE), "every tier name needs its fields"
 FIELDS = tuple(name for name in FormState.model_fields if name != "connectedToAdmin")
 TEXT_FIELDS = (
     "nameAr",
@@ -110,10 +123,15 @@ assert set(_ITEM_ADAPTERS) == set(FIELDS), "every form field needs an expectatio
 
 @dataclass(frozen=True)
 class Expect:
-    """What one field must look like after the turn. See the module docstring for `values`."""
+    """What one field must look like after the turn. See the module docstring for `values`.
+
+    `or_ask` (only with `kind == "values"`): an empty field also passes when the reply asks for
+    it, by the tier name `TIER_OF[field]`.
+    """
 
     kind: ExpectKind
     values: tuple[Any, ...] = ()
+    or_ask: bool = False
 
 
 @dataclass(frozen=True)
@@ -159,14 +177,23 @@ def _parse_expect(case_id: str, name: str, raw: object) -> Expect:
     if raw == ANY:
         return Expect(kind="any")
     kind: ExpectKind = "values"
+    or_ask = False
     if isinstance(raw, Mapping):
-        if set(raw) != {"contains"}:
-            raise CasesError(f"{where}: a mapping must be {{contains: [...]}}")
-        if name not in TEXT_FIELDS:
-            raise CasesError(f"{where}: contains is for text fields only")
-        kind, raw = "contains", raw["contains"]
+        if set(raw) == {"contains"}:
+            if name not in TEXT_FIELDS:
+                raise CasesError(f"{where}: contains is for text fields only")
+            kind, raw = "contains", raw["contains"]
+        elif "values" in raw and set(raw) <= {"values", "or_ask"}:
+            or_ask = raw.get("or_ask", False)
+            if not isinstance(or_ask, bool):
+                raise CasesError(f"{where}: or_ask must be true or false")
+            if or_ask and name not in TIER_OF:
+                raise CasesError(f"{where}: or_ask needs a field with a tier name {list(TIER_OF)}")
+            raw = raw["values"]
+        else:
+            raise CasesError(f"{where}: a mapping is {{contains: [...]}} or {{values, or_ask}}")
     if not isinstance(raw, list) or not raw:
-        raise CasesError(f"{where}: expected empty, any, {{contains: [...]}} or a non-empty list")
+        raise CasesError(f"{where}: expected empty, any, a mapping or a non-empty list")
     try:
         values = _ITEM_ADAPTERS[name].validate_python(raw)
     except ValidationError as e:
@@ -177,7 +204,7 @@ def _parse_expect(case_id: str, name: str, raw: object) -> Expect:
             raise CasesError(f"{where}: an industry needs at least one label")
     if name in TEXT_FIELDS and any(not v.strip() for v in values):
         raise CasesError(f"{where}: blank alternative")
-    return Expect(kind=kind, values=tuple(values))
+    return Expect(kind=kind, values=tuple(values), or_ask=or_ask)
 
 
 def _parse_case(raw: Mapping[str, object], earlier: Mapping[str, TurnCase]) -> TurnCase:

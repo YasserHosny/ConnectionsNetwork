@@ -861,3 +861,29 @@ def test_a_budget_stop_before_the_first_browser_turn_gives_no_written_pick(
     p = text.split("## Pick")[1]
     assert "**Choice:** —" in p and "No recordings" not in text
     assert "browser extraction planned but not run — re-run" in p
+
+
+def test_the_plan_prices_speech_at_speech_price(
+    capsys: pytest.CaptureFixture[str], run: Runner, tmp_path: Path
+) -> None:
+    bundle = make_bundle(tmp_path, audio_for=("1", "2", "3", "4"))
+    run("--bundle", str(bundle), "--speech", "openai")
+    out = capsys.readouterr().out
+    # 4 recordings x 60 s at the default placeholder $0.006 a minute
+    assert "speech $0.03 at a placeholder price of $0.006 a minute" in out
+    run("--bundle", str(bundle), "--speech", "openai", "--speech-price", "0.05")
+    out = capsys.readouterr().out
+    assert "speech $0.20 at $0.05 a minute (--speech-price)" in out and "placeholder" not in out
+
+
+@pytest.mark.parametrize("price", ["-1", "abc", "nan"])
+def test_a_bad_speech_price_is_an_argument_error(run: Runner, price: str) -> None:
+    with pytest.raises(SystemExit) as exited:
+        run("--speech-price", price)
+    assert exited.value.code == 2
+
+
+def test_the_readme_says_which_speech_rate_bills_and_which_estimates() -> None:
+    readme = (Path(__file__).parents[1] / "README.md").read_text(encoding="utf-8")
+    assert "the runner's cost numbers for speech come from it" not in readme
+    assert "--speech-price" in readme and "pricing.speech.openai" in readme

@@ -225,10 +225,14 @@ time) and rewrites `results.json` after every call. Add
 full run to also send each recording to OpenAI's transcription through the gateway, so the report
 compares its error rate with Chrome's from the start (17 short calls, about $0.11 at the placeholder
 price). Do this only with `OPENAI_API_KEY` set in step 2, and after checking OpenAI's current
-per-minute price against `pricing.speech.openai` in `apps/assistant-gateway/config/local.yaml`: the
-value there (`0.006`) is a placeholder, and the runner's cost numbers for speech come from it.
-Change the price in that file and restart the gateway (`kill %1`, then repeat step 3) if it is
-wrong.
+per-minute price. Two numbers use it, and both start at the placeholder `0.006`:
+
+- the gateway **bills** each speech call (and counts it against the $5 cap) at
+  `pricing.speech.openai` in `apps/assistant-gateway/config/local.yaml`. Change it there and
+  restart the gateway (`kill %1`, then repeat step 3);
+- the runner's **plan** (the run without `--yes`) estimates speech at `--speech-price` (USD per
+  minute; it does not read the gateway's file). Pass the same value, for example
+  `--speech openai --speech-price 0.006`, so the estimate matches what the gateway will charge.
 
 ## 8. Read the report
 

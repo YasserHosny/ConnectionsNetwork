@@ -4,7 +4,7 @@ Run from the repo root, with the trial app's key in the environment (never as an
 
     AG_TRIAL_KEY=... uv run --project apps/api python -m scripts.voice_add_trial.run \\
         [--bundle PATH] [--matrix haiku,sonnet-low,sonnet-medium,opus-low] \\
-        [--speech openai,...] [--gateway URL] [--out DIR] [--yes]
+        [--speech openai,...] [--speech-price USD_PER_MINUTE] [--gateway URL] [--out DIR] [--yes]
 
 Without `--yes` it sends nothing: it prints the planned calls and their worst-case cost, then
 exits 0. With `--yes`, in order:
@@ -126,7 +126,8 @@ assert {model for model, _ in MATRIX.values()} <= set(PRICES), "every matrix mod
 # thinking shares it, so it is twice person_add's until the trial shows what a call uses).
 EXTRA_INPUT_TOKENS = 4096
 MAX_OUTPUT_TOKENS = 4000
-# Speech prices are the owner's to check (spec 3); this matches local.yaml's placeholder.
+# Speech prices are the owner's to check (spec 3). This default matches local.yaml's placeholder
+# and is used for the plan's estimate only (--speech-price); the gateway bills at local.yaml's rate.
 SPEECH_PLACEHOLDER_PER_MINUTE = Decimal("0.006")
 MAX_AUDIO_SECONDS = 60  # the eval use case's max_audio_seconds
 # The expected (not worst) case: a short answer, and the system prompt cached after a setting's
@@ -240,6 +241,16 @@ def _providers(value: str) -> list[str]:
     return list(dict.fromkeys(names))
 
 
+def _speech_price(value: str) -> Decimal:
+    try:
+        price = Decimal(value)
+    except ArithmeticError:
+        price = Decimal(-1)
+    if not price.is_finite() or price < 0:
+        raise argparse.ArgumentTypeError("a speech price is USD per minute, such as 0.006")
+    return price
+
+
 def _parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="python -m scripts.voice_add_trial.run",
@@ -248,6 +259,15 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--bundle", type=Path, help="bundle.json saved by record.html")
     p.add_argument("--matrix", type=_matrix, default=_matrix(DEFAULT_MATRIX), help=DEFAULT_MATRIX)
     p.add_argument("--speech", type=_providers, default=[], help="server speech providers")
+    p.add_argument(
+        "--speech-price",
+        type=_speech_price,
+        default=None,
+        metavar="USD_PER_MINUTE",
+        help=f"speech price for the plan's estimate only (default: a placeholder "
+        f"{SPEECH_PLACEHOLDER_PER_MINUTE}); the gateway bills at pricing.speech in its config, so "
+        "set both to the same value",
+    )
     p.add_argument("--gateway", default=DEFAULT_GATEWAY, help=f"default {DEFAULT_GATEWAY}")
     p.add_argument("--out", type=Path, default=OUT_DIR, help="where results.json and report.md go")
     p.add_argument("--yes", action="store_true", help="really make the calls (they cost money)")
@@ -276,10 +296,18 @@ def _plan(
     ]
 
 
-def _print_plan(jobs: Sequence[Job], audios: int, providers: Sequence[str]) -> None:
+def _print_plan(
+    jobs: Sequence[Job], audios: int, providers: Sequence[str], speech_price: Decimal | None
+) -> None:
     llm = sum((call_worst_case(PRICES[j.setting.model], j.input_bytes()) for j in jobs), Decimal(0))
     speech_calls = audios * len(providers)
-    speech = speech_calls * Decimal(MAX_AUDIO_SECONDS) / 60 * SPEECH_PLACEHOLDER_PER_MINUTE
+    per_minute = SPEECH_PLACEHOLDER_PER_MINUTE if speech_price is None else speech_price
+    priced = (
+        f"a placeholder price of ${per_minute} a minute"
+        if speech_price is None
+        else f"${per_minute} a minute (--speech-price)"
+    )
+    speech = speech_calls * Decimal(MAX_AUDIO_SECONDS) / 60 * per_minute
     settings = len({j.setting for j in jobs})
     system_bytes = len(SYSTEM_PROMPT.encode("utf-8"))
     seen: set[Setting] = set()
@@ -296,8 +324,7 @@ def _print_plan(jobs: Sequence[Job], audios: int, providers: Sequence[str]) -> N
     )
     print(
         f"The worst case is ${round_up_cents(llm + speech)}: extraction ${round_up_cents(llm)}, "
-        f"speech ${round_up_cents(speech)} at a placeholder price of "
-        f"${SPEECH_PLACEHOLDER_PER_MINUTE} a minute and {MAX_AUDIO_SECONDS} s a recording."
+        f"speech ${round_up_cents(speech)} at {priced} and {MAX_AUDIO_SECONDS} s a recording."
     )
     print(
         f"Expected (a rough estimate, not a limit): about ${round_up_cents(expected + speech)}, "
@@ -446,7 +473,7 @@ def main(
         if (item := bundle.get(c.id)) is not None and item.audio is not None
     ]
     if not args.yes:
-        _print_plan(jobs, len(audios), args.speech)
+        _print_plan(jobs, len(audios), args.speech, args.speech_price)
         return 0
 
     if (args.out / "results.json").exists() and not args.overwrite:

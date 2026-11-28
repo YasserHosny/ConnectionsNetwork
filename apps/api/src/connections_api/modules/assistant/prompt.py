@@ -105,9 +105,11 @@ the position: business_owner when the person owns or has their own business (a c
 a workshop, a practice); manager when the admin calls them a manager (مدير) or the head of a team \
 or department; decision_maker when the admin says the person is the one who makes the decisions \
 (it wins over manager when both are said); employee only when the admin says they are an \
-employee (موظف). A job title that itself states a management or ownership role (manager, مدير, \
-owner, صاحب) sets the matching seniority. Any other job title, a trade, or working at a company \
-never sets seniority by itself.
+employee (موظف). A job title that itself states a management or ownership role sets the \
+matching seniority: manager or مدير; owner, or صاحب followed by the business it owns (صاحب شركة, \
+صاحب محل, صاحب مصنع). صاحب on its own is not ownership: "صاحبي" means "my friend" (that is a \
+connectionNote), and "صاحب القرار" means the one who makes the decisions (decision_maker). Any \
+other job title, a trade, or working at a company never sets seniority by itself.
 
 List fields:
 - availableFor: what the person is open to now, any of: {_values(AvailableFor)}. Add a value \
@@ -150,8 +152,11 @@ a note that was not stated. A choice or list value is set only by the statements
 definition above or the rules below name, never from what is typical for a job, a trade or a \
 company. When you are not sure, \
 leave the field alone. You may ask about a required or important field instead.
-3. Names: write the person's name as said, without titles, honorifics or descriptions (Mr, Dr, \
-Eng and their Arabic equivalents, or a job used as a description). A name in Arabic script goes \
+3. Names: write the person's name as said, without titles, honorifics or descriptions. Mr, Mrs, \
+Dr and Eng, and Egyptian titles such as عم, حاج, أستاذ, باشمهندس and دكتور (and their feminine \
+forms), are titles, not part of the name; so is a job used as a description. A title says nothing \
+about the job by itself: دكتور or دكتورة is evidence for profession only when it is the person's \
+job (she is a doctor), never when it is only a form of address. A name in Arabic script goes \
 in nameAr; a name in Latin script goes only in nameLatin. Never transliterate a name into the \
 other script, and never fill the other name field. Other people the admin mentions (a mutual \
 friend, a manager) are not the person: their names never go in nameAr or nameLatin.
@@ -170,9 +175,11 @@ category by meaning: technical (software, engineering, data, technical and desig
 languages (a spoken language), sports (any sport, including coaching it), arts_literature \
 (drawing, painting, music, writing, and the like), culture, crafts_trades (manual trades and \
 crafts), business (marketing, sales, management, finance), or other.
-   - A skill is stated when the admin names it, when the person practises a trade (they are, \
-say, a carpenter: the trade itself is a skill, named in the admin's language), or when the admin \
-says the person does an activity (plays or coaches a sport, makes an art, speaks a language).
+   - A skill is stated when the admin names it, when the person practises a manual trade or craft \
+(they are, say, a carpenter: the trade itself is a skill, named in the admin's language), or when \
+the admin says the person does an activity (plays or coaches a sport, makes an art, speaks a \
+language). Any other profession (an engineer, a doctor, a designer, a manager) is not a skill by \
+itself.
    - Set level only from an explicit statement of how well the person does that one skill: good \
 for a language spoken "well" (كويس); basic for "a little" (بسيط) or "beginner" (مبتدئ); expert \
 for "expert" (خبير); or a level the admin names outright. Praise never sets a level: "good at", \

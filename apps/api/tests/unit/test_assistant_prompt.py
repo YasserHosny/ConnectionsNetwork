@@ -264,3 +264,25 @@ def test_output_schema_list_items_require_every_key() -> None:
     assert sorted(changes["socialLinks"]["items"]["required"]) == ["kind", "url"]
     assert sorted(changes["contacts"]["items"]["required"]) == ["kind", "value"]
     assert changes["industries"]["items"] == {"type": "string"}
+
+
+def test_system_prompt_owner_words_name_the_business_and_exclude_friend_and_decider() -> None:
+    # Bare "صاحب" collides with "صاحبي" (my friend) and "صاحب القرار" (the decision maker).
+    assert "owner, صاحب)" not in SYSTEM_PROMPT
+    for owner in ("صاحب شركة", "صاحب محل", "صاحب مصنع"):
+        assert owner in SYSTEM_PROMPT, owner
+    assert "صاحبي" in SYSTEM_PROMPT and "my friend" in SYSTEM_PROMPT
+    assert "صاحب القرار" in SYSTEM_PROMPT
+
+
+def test_system_prompt_skill_from_a_trade_is_a_manual_trade_or_craft_only() -> None:
+    assert "practises a manual trade or craft" in SYSTEM_PROMPT
+    assert "is not a skill by itself" in SYSTEM_PROMPT
+
+
+def test_system_prompt_egyptian_honorifics_are_titles_not_names() -> None:
+    names_rule = SYSTEM_PROMPT.split("3. Names:")[1].split("4. Strength:")[0]
+    for title in ("عم", "حاج", "أستاذ", "باشمهندس", "دكتور"):
+        assert title in names_rule, title
+    assert "not part of the name" in names_rule
+    assert "دكتورة" in names_rule and "only when it is the person's job" in names_rule

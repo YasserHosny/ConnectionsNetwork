@@ -975,3 +975,19 @@ def test_each_checkpoint_goes_through_its_own_temporary_file(
     assert a != b and a.parent == b.parent == tmp_path
     assert json.loads(path.read_text(encoding="utf-8")) == {"n": 2}
     assert not list(tmp_path.glob("*.tmp"))
+
+
+def test_a_grading_exception_on_an_infra_error_row_keeps_it_infra(
+    run: Runner, fake: FakeGateway, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake.llm_error = (422, "model_not_allowed")
+
+    def broken(*_args: object, **_kwargs: object) -> TurnGrade:
+        raise ValueError("x")
+
+    monkeypatch.setattr(run_module, "_grade", broken)  # the turn's grading only
+    _, r = run("--yes")
+    assert r is not None
+    row = r["extraction"][0]
+    assert row["failure"] == "infra" and row["grade_error"] == "ValueError"
+    assert (row["fields_total"], row["required_total"]) == (0, 0)

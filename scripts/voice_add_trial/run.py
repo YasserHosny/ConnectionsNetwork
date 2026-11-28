@@ -468,7 +468,9 @@ def _extraction_row(job: Job, answer: CallResult, cases: TrialCases) -> dict[str
     try:
         graded = _grade(job, draft, cases)
     except Exception as e:  # noqa: BLE001 - any grader bug; the paid answer must survive it
-        row.update(grade_error=type(e).__name__, failure="model")
+        row["grade_error"] = type(e).__name__
+        if ok:  # a paid answer that could not be graded; an error row keeps its own failure
+            row["failure"] = "model"
         try:
             # What the turn was worth, from an empty draft, so the failed turn counts in full.
             graded = _grade(job, Draft(), cases)

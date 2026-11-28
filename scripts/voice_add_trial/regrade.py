@@ -128,7 +128,9 @@ def regrade(results: dict[str, Any], cases: TrialCases) -> dict[str, Any]:
             graded = grade_turn(case, start, draft, cases.vocabulary, start_declined=declined)
         except Exception as e:  # noqa: BLE001 - a grader bug must not lose the stored answers
             # As in run.py: the class name only, and the turn counts as a model failure.
-            row.update(grade=None, grade_error=type(e).__name__, failure="model")
+            row.update(grade=None, grade_error=type(e).__name__)
+            if answered:
+                row["failure"] = "model"
             try:
                 empty = grade_turn(case, start, Draft(), cases.vocabulary, start_declined=declined)
             except Exception:  # noqa: BLE001

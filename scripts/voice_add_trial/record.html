@@ -298,10 +298,16 @@ function mergeTake(previous, fresh) {
       t.speechError = "unsupported";
       return Promise.resolve();
     }
-    var recognition = new Recognition();
-    recognition.lang = "ar-EG";
-    recognition.continuous = true;
-    recognition.interimResults = true;
+    var recognition;
+    try {
+      recognition = new Recognition();
+      recognition.lang = "ar-EG";
+      recognition.continuous = true;
+      recognition.interimResults = true;
+    } catch (e) {
+      t.speechError = "start";   // no recognition: the take is audio only
+      return Promise.resolve();
+    }
     t.recognition = recognition;
     t.finals = [];
     return new Promise(function (resolve) {
@@ -370,8 +376,23 @@ function mergeTake(previous, fresh) {
     t.recorderDone = new Promise(function (resolve) {
       recorder.onstop = function () { stopTracks(stream); resolve(); };
     });
-    recorder.start();
-    t.recognitionDone = startRecognition(t);
+    try {
+      recorder.start();
+    } catch (e) {
+      // The recorder would not start: release the microphone and go back to idle, keeping every
+      // earlier take (nothing has been replaced yet) and the controls.
+      stopTracks(stream);
+      state = "idle";
+      notice("تعذر بدء التسجيل: أعد المحاولة. (Could not start recording: try again.)");
+      render();
+      return;
+    }
+    try {
+      t.recognitionDone = startRecognition(t);
+    } catch (e) {
+      t.speechError = "start";   // speech failed to start; the audio is still recorded
+      t.recognitionDone = Promise.resolve();
+    }
     t.chunks = chunks;
     t.mime = recorder.mimeType || mime || "audio/webm";
     live = t;

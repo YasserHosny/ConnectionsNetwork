@@ -121,3 +121,143 @@ def test_a_redo_whose_speech_fails_keeps_the_previous_transcript() -> None:
 def test_record_page_stop_uses_merge_take() -> None:
     stop = re.search(r"async function stop\(\) \{(.*?)\n  \}", HTML, re.S)
     assert stop is not None and "mergeTake(" in stop.group(1)
+
+
+# A fake browser for the whole page script: DOM stubs, a microphone whose tracks remember being
+# stopped, a MediaRecorder and a SpeechRecognition that can be told to throw. No real microphone.
+PAGE_PRELUDE = r"""
+const els = {};
+function stub(id) {
+  return {
+    id: id, hidden: false, disabled: false, textContent: "", className: "", src: "", max: 0,
+    value: 0, dir: "", href: "", download: "", handlers: {},
+    addEventListener(type, fn) { this.handlers[type] = fn; },
+    appendChild(child) { return child; }, removeAttribute(name) { this[name] = ""; },
+    focus() {}, click() {}, remove() {},
+  };
+}
+const document = {
+  getElementById(id) { return els[id] || (els[id] = stub(id)); },
+  createElement(tag) { return stub(tag); },
+  createTextNode(text) { return { text: text }; },
+  body: { appendChild(child) { return child; } },
+};
+const realSetTimeout = setTimeout;
+globalThis.setTimeout = function (fn, ms) {
+  const timer = realSetTimeout(fn, ms);
+  if (ms >= 1000 && timer.unref) timer.unref();  // the page's grace and revoke timers
+  return timer;
+};
+const tracks = [];
+const failures = { recorderStart: false, recognitionStart: false, recognitionNew: false };
+class FakeRecognition {
+  constructor() { if (failures.recognitionNew) throw new Error("SecurityError"); }
+  start() { if (failures.recognitionStart) throw new Error("InvalidStateError"); }
+  stop() {
+    const r = [{ transcript: "مرحبا" }];
+    r.isFinal = true;
+    if (this.onresult) this.onresult({ resultIndex: 0, results: [r] });
+    realSetTimeout(() => this.onend && this.onend(), 0);
+  }
+}
+class FakeRecorder {
+  constructor(stream, opts) { this.mimeType = (opts && opts.mimeType) || "audio/webm"; }
+  static isTypeSupported(mime) { return mime.startsWith("audio/webm"); }
+  start() { if (failures.recorderStart) throw new Error("NotSupportedError"); }
+  stop() {
+    realSetTimeout(() => {
+      this.ondataavailable({ data: new Blob(["abc"]) });
+      this.onstop();
+    }, 0);
+  }
+}
+globalThis.MediaRecorder = FakeRecorder;
+globalThis.FileReader = class {
+  readAsDataURL(blob) {
+    realSetTimeout(() => { this.result = "data:audio/webm;base64,AAEC"; this.onload(); }, 0);
+  }
+};
+const created = [];
+const toUrl = (b) => { created.push(b); return "blob:" + created.length; };
+Object.defineProperty(URL, "createObjectURL", { value: toUrl });
+Object.defineProperty(URL, "revokeObjectURL", { value: () => {} });
+const window = { SpeechRecognition: FakeRecognition, addEventListener() {} };
+Object.defineProperty(globalThis, "navigator", { configurable: true, value: {
+  mediaDevices: { getUserMedia: async () => {
+    const track = { stopped: false, stop() { this.stopped = true; } };
+    tracks.push(track);
+    return { getTracks: () => [track] };
+  } },
+} });
+Object.defineProperty(globalThis, "fetch", { configurable: true, value: async () => ({
+  ok: true, json: async () => [{ id: "1", say: "ضيف كريم." }, { id: "2", say: "ضيف منى." }],
+}) });
+"""
+
+PAGE_SCENARIO = r"""
+const errors = [];
+async function click(id) {
+  try { await els[id].handlers.click(); } catch (e) { errors.push(String(e)); }
+}
+const settle = () => new Promise((r) => realSetTimeout(r, 20));
+const open = () => tracks.filter((t) => !t.stopped).length;
+const controls = () => ({
+  record: !els.record.disabled && !els.record.hidden, redo: !els.redo.disabled,
+  save: !els.save.disabled, back: !els.back.disabled, next: !els.next.disabled,
+  notice: els.notice.hidden ? "" : els.notice.textContent,
+});
+(async () => {
+  await settle();
+  await click("record"); await click("stop"); await settle();  // a good take for case 1
+  const out = { first: controls() };
+  await click("next");
+  failures.recorderStart = true;
+  await click("record"); await settle();
+  out.recorderFailed = { ...controls(), tracksOpen: open() };
+  failures.recorderStart = false;
+  failures.recognitionNew = true;
+  await click("record"); await settle();
+  out.recognitionNewFailed = { recording: !els.stop.hidden, tracksOpen: open() };
+  await click("stop"); await settle();
+  out.afterAudioOnlyTake = { ...controls(), tracksOpen: open() };
+  failures.recognitionNew = false;
+  failures.recognitionStart = true;
+  await click("redo"); await settle();
+  out.recognitionStartFailed = { recording: !els.stop.hidden };
+  await click("stop"); await settle();
+  await click("back");
+  out.backOnCase1 = controls();
+  await click("save");
+  const saved = created.filter((b) => b.type === "application/json");
+  out.bundle = saved.length ? JSON.parse(await saved[saved.length - 1].text()) : null;
+  out.errors = errors;
+  process.stdout.write(JSON.stringify(out));
+})();
+"""
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_a_recorder_or_recognition_that_fails_to_start_leaves_the_page_usable() -> None:
+    """Run the whole page script against a fake browser whose start() calls throw."""
+    script = re.search(r"<script>(.*?)</script>", HTML, re.S)
+    assert script is not None
+    harness = PAGE_PRELUDE + script.group(1) + PAGE_SCENARIO
+    done = subprocess.run(["node", "-e", harness], capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr[-2000:]
+    out = json.loads(done.stdout)
+    assert out["errors"] == []
+    assert out["first"]["redo"] and out["first"]["save"]
+    # recorder.start() threw: the microphone is released, the page is idle and says why.
+    failed = out["recorderFailed"]
+    assert failed["tracksOpen"] == 0
+    assert failed["record"] and failed["save"] and failed["back"]
+    assert "start" in failed["notice"].lower()
+    # Speech recognition failing to start does not stop the audio: the take is kept, no text.
+    assert out["recognitionNewFailed"]["recording"] is True
+    assert out["afterAudioOnlyTake"]["tracksOpen"] == 0 and out["afterAudioOnlyTake"]["redo"]
+    assert out["recognitionStartFailed"]["recording"] is True
+    # The earlier take survived it all, and saving still works.
+    assert out["backOnCase1"]["redo"] and out["backOnCase1"]["save"]
+    one, two = out["bundle"]["cases"]
+    assert one["transcript"] == "مرحبا" and one["audio"] is not None
+    assert two["transcript"] is None and two["audio"] is not None

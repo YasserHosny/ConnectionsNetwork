@@ -91,3 +91,33 @@ def test_readme_does_not_claim_nothing_leaves_the_machine() -> None:
         assert who in readme
     # The gateway must not inherit the raw trial key.
     assert "env -u AG_TRIAL_KEY" in readme
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_a_redo_whose_speech_fails_keeps_the_previous_transcript() -> None:
+    """Run the page's own mergeTake (extracted from the script) on the three take shapes."""
+    script = re.search(r"<script>(.*?)</script>", HTML, re.S)
+    assert script is not None
+    block = script.group(1).split("/* TAKE-BEGIN */")[1].split("/* TAKE-END */")[0]
+    harness = block + (
+        "\nconst audio = (tag) => ({mime: 'audio/webm', data_b64: tag});\n"
+        "const old = {transcript: 'مرحبا', audio: audio('old'), url: 'blob:old'};\n"
+        "const out = [\n"
+        "  mergeTake(old, {transcript: null, audio: audio('new'), url: 'blob:new'}),\n"
+        "  mergeTake(old, {transcript: 'أهلا', audio: audio('new'), url: 'blob:new'}),\n"
+        "  mergeTake(undefined, {transcript: null, audio: audio('new'), url: 'blob:new'}),\n"
+        "];\n"
+        "process.stdout.write(JSON.stringify(out));\n"
+    )
+    out = subprocess.run(["node", "-e", harness], capture_output=True, check=True).stdout
+    failed, heard, first = json.loads(out)
+    # Recognition failed on the redo: the old transcript stays, the new audio replaces the old.
+    assert failed["transcript"] == "مرحبا" and failed["audio"]["data_b64"] == "new"
+    assert failed["keptTranscript"] is True
+    assert heard["transcript"] == "أهلا" and heard["keptTranscript"] is False
+    assert first["transcript"] is None and first["keptTranscript"] is False
+
+
+def test_record_page_stop_uses_merge_take() -> None:
+    stop = re.search(r"async function stop\(\) \{(.*?)\n  \}", HTML, re.S)
+    assert stop is not None and "mergeTake(" in stop.group(1)

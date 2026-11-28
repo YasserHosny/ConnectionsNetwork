@@ -146,6 +146,21 @@ function buildBundle(ids, takes) {
 }
 /* BUNDLE-END */
 
+/* TAKE-BEGIN */
+// The take a finished recording leaves. Its audio is always the new one (a take is saved only once
+// its recording succeeded). Its transcript is the new one, or, when the new take has none (speech
+// recognition failed or heard nothing), the previous take's: a failed Redo keeps what was heard.
+function mergeTake(previous, fresh) {
+  var kept = fresh.transcript === null && !!previous && previous.transcript !== null;
+  return {
+    transcript: kept ? previous.transcript : fresh.transcript,
+    audio: fresh.audio,
+    url: fresh.url,
+    keptTranscript: kept,
+  };
+}
+/* TAKE-END */
+
 (function () {
   var $ = function (id) { return document.getElementById(id); };
   var el = {
@@ -396,14 +411,17 @@ function buildBundle(ids, takes) {
     }
     var text = t.finals.filter(Boolean).join(" ").trim();
     var transcript = t.speechError || !text ? null : text;
-    dropTake(t.id);
-    takes.set(t.id, {
+    var take = mergeTake(takes.get(t.id), {
       transcript: transcript,
       audio: { mime: t.mime, data_b64: data_b64 },
       url: URL.createObjectURL(blob),
     });
+    dropTake(t.id);
+    takes.set(t.id, { transcript: take.transcript, audio: take.audio, url: take.url });
     state = "idle";
-    if (t.speechError) {
+    if (take.keptTranscript) {
+      notice("لم يُسمع نص في هذا التسجيل: الصوت الجديد محفوظ مع النص السابق. أعد التسجيل إن أردت. (No transcript this time: the new audio is kept, with the previous transcript. Redo if you like.)");
+    } else if (t.speechError) {
       notice("تعذر التعرف على الكلام (" + t.speechError + "): الصوت محفوظ بدون نص. (Speech recognition failed (" + t.speechError + "): the audio is kept, with no transcript.)");
     } else if (!text) {
       notice("لم يسمع المتصفح شيئًا: الصوت محفوظ بدون نص. أعد التسجيل إن أردت. (The browser heard nothing: the audio is kept with no transcript. Redo if you like.)");
@@ -415,7 +433,8 @@ function buildBundle(ids, takes) {
     var c = current();
     if (state !== "idle" || !c) return;
     // The old take stays until the new one is saved (stop() replaces it): a denied microphone or
-    // a failed recorder must not lose a good take.
+    // a failed recorder must not lose a good take, and a new take with no transcript keeps the
+    // old transcript (mergeTake).
     record();
   }
 

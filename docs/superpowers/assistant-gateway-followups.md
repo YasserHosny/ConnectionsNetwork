@@ -185,7 +185,8 @@ money and uses the owner's voice.
     for it (`or_ask`).
   - These fields are `any`: case 6 `connectionNote`, case 5 organization and skills, and case 15
     organization and profession. A fill that follows the prompt's rules is plausible for each.
-  - `declined` is graded as an exact set.
+  - `declined` is graded as an exact set. When nothing was or should be declined, declining
+    anything counts as invented (it would suppress a later question).
   - Cost if wrong: those fields go unchecked in those cases.
 - **T4, accuracy.** Field accuracy counts only fields that should hold a value. Fields expected to
   stay empty are graded through `invented`, which must be 0. Otherwise a model that does nothing
@@ -199,12 +200,27 @@ money and uses the owner's voice.
   - Total spend comes from the gateway's usage ledger.
   - The plan shows both the worst case and a rough expected cost.
   - It refuses to overwrite paid results without `--overwrite`.
+  - A `--yes` run owns its output directory through `<out>/.run.lock` (created exclusively, with
+    the pid and start time, removed when the run ends). A second run or a regrade on that directory
+    refuses; a stale lock is cleared by hand. Each checkpoint goes through its own temporary file.
+  - A grading exception never loses a paid answer: the row keeps its draft, records the
+    exception's class name as `grade_error`, and counts as a model failure.
+  - The preflight prices speech at `--speech-price` (default the 0.006 placeholder). The gateway
+    bills at its YAML rate; the guide says to set both to the same value.
   - It stops after repeated identical infrastructure errors.
   - Settings run cheapest first.
   - Cost if wrong: an extra flag.
 - **T7, what makes a setting ineligible.** A setting can't be picked if it has infrastructure
   errors or turns that never ran. No pick is made from browser transcripts unless every case with
-  graded items has one. Cost if wrong: a re-run, or re-recording a few cases.
+  graded items has one.
+  - Turns not run are counted against the plan that `results.json` records (`planned_sources`,
+    `planned_browser_cases`, `case_ids`). Only a run that planned no browser extraction is picked
+    on written text. A planned setting and source with no rows shows "planned but not run — re-run".
+  - A graded case added to `cases.yaml` after the run is unmeasured. `regrade` names it, and it
+    counts as a turn not run for every setting.
+  - While browser rows are incomplete and nothing passes, the reason leads with the re-run.
+    Server-speech advice needs a complete browser comparison that fails on quality.
+  - Cost if wrong: a re-run, or re-recording a few cases.
 - **T8, regrading.** `results.json` keeps each parsed answer. It is gitignored and stays local, so
   `regrade` and `report` can recompute the grades and the report for free after any grader or
   expectation change. Cost if wrong: none.
@@ -221,7 +237,6 @@ money and uses the owner's voice.
 - **Grader: lost strength-ask credit.** It no longer credits "تعرفه كويس؟" or "بتعرفه قد إيه؟", or
   "قريب" with a و in front.
 - **Report clarity:**
-  - Settings with no rows at all aren't named.
   - The usage total is month to date.
   - A failing row can print a rounded 90.0%.
 - **Recording page:**

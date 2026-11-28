@@ -509,12 +509,30 @@ def _table(head: Sequence[str], body: Iterable[Sequence[str]]) -> list[str]:
     return lines
 
 
+# How many identical infra errors in a row stop a run (run.MAX_SAME_ERROR_IN_A_ROW).
+SAME_ERROR_IN_A_ROW = 5
+
+
+def _stopped(stopped: object) -> str:
+    reason = stopped.get("reason") if isinstance(stopped, Mapping) else None
+    if reason == "budget_exhausted":
+        return "the trial budget ran out"
+    if reason == "unreachable":
+        return "the gateway stopped answering"
+    if reason == "repeated_error" and isinstance(stopped, Mapping):
+        return (
+            f"the gateway answered {_code(stopped.get('code'))} {SAME_ERROR_IN_A_ROW} times in a "
+            "row: fix that before re-running"
+        )
+    return "the budget ran out, the gateway stopped answering, or it kept giving one error"
+
+
 def _header(results: Mapping[str, Any]) -> list[str]:
     lines = ["# Voice-add trial report", ""]
     if results.get("incomplete"):
         lines += [
-            "> **Incomplete**: the run stopped early (the budget ran out or the gateway stopped "
-            "answering). A setting with turns not run is not eligible for the pick: re-run it.",
+            f"> **Incomplete**: the run stopped early ({_stopped(results.get('stopped'))}). A "
+            "setting with turns not run is not eligible for the pick: re-run it.",
             "",
         ]
     regraded = results.get("regraded")

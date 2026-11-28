@@ -535,3 +535,13 @@ def test_the_readme_quotes_the_report_and_names_the_next_steps() -> None:
     assert "try server speech" in readme and "--speech openai --matrix haiku --out" in readme
     assert "Cases 6, 12 and 13" in readme and "provider_unavailable" in readme
     assert "scripts.voice_add_trial.regrade" in readme and "Max output tokens" in readme
+
+
+def test_an_incomplete_report_says_what_stopped_the_run(tmp_path: Path) -> None:
+    doc = incomplete_results() | {
+        "stopped": {"reason": "repeated_error", "code": "provider_unavailable"}
+    }
+    text = write(doc, tmp_path).read_text(encoding="utf-8")
+    assert "provider_unavailable 5 times in a row" in text
+    doc["stopped"] = {"reason": "repeated_error", "code": "PLANTED text with spaces"}
+    assert "PLANTED" not in write(doc, tmp_path).read_text(encoding="utf-8")

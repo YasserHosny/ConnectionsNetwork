@@ -263,8 +263,9 @@ error codes only: never what you said and never what a model answered.
   answers were cut off at the trial's 4000-token cap. Step 9 sizes the production cap from it.
 - **"Nothing passes on browser transcripts or on written text".** The report lists the failing cases by
   field. That is a prompt or model problem to bring back to the team, not something to configure.
-- **Incomplete / "re-run".** The run stopped before finishing (the cap, or the gateway stopped
-  answering), and a setting with turns not run is not eligible for the pick. The $5 cap is monthly and
+- **Incomplete / "re-run".** The run stopped before finishing (the cap, the gateway stopped
+  answering, or it gave the same error five times in a row: fix that one first, as in step 6), and
+  a setting with turns not run is not eligible for the pick. The $5 cap is monthly and
   already partly spent: either raise `connections-trial` `monthly_cap_usd` in `local.yaml` (placeholder
   value; restart the gateway, step 3) or start from a fresh ledger: `docker rm -f ag-trial-pg`, step 1
   again, then **restart the gateway** (`kill %1`, step 3), since it holds a connection to the old

@@ -274,6 +274,21 @@ Plan: `docs/superpowers/plans/2026-12-03-voice-add.md`. Turning it on:
   over) or saving, `applyAssistantChanges` applies nothing and returns false; the panel says
   nothing changed and Send is disabled. Cost if wrong: none.
 - **V7, Send disabled while recording.** Cost if wrong: none.
+- **V9, a blank reply is not sent back to the model.** When the model answers with an empty reply,
+  that turn's reply is left out of the history. The gateway and Anthropic both reject empty
+  messages, so keeping it would stop every later turn. Cost if wrong: none.
+- **V10, long conversations are trimmed from the oldest turn.** The prompt, the context and the
+  messages must fit a budget of 55,000 characters. `person_add.max_input_chars` is raised to 60,000
+  to make room for a real vocabulary: at 20,000 it would fail at about 100 skills. If even a turn
+  with no history doesn't fit, the answer is 413 `assistant_input_too_large`. If the cap is raised,
+  raise the budget in `service.py` with it. Cost if wrong: older turns are forgotten sooner.
+- **V11, your edits win over an answer that arrives late.** A field you change while a request is
+  running keeps your value. The answer is applied only to fields that are unchanged since it was
+  sent. Cost if wrong: none.
+- **V12, rows that could never be saved are left out of what the model sees.** Examples are a
+  social link that isn't a link, or an empty contact. The form itself is not touched, but if the
+  model then returns that list, the unsaveable row disappears from it. Cost if wrong: you may have
+  to retype a half-finished row.
 - **V8, no auto-send (spec 8.1).** The transcript goes into the text box and the admin presses
   Send. Cost if wrong: one extra tap per utterance.
 

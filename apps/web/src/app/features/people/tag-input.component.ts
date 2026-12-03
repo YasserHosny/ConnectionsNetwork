@@ -95,6 +95,7 @@ const normalise = (label: string): string => label.trim().toLowerCase();
         <input
           matInput
           autocomplete="off"
+          [aria-describedby]="describedBy() ?? ''"
           [matAutocomplete]="auto"
           [disabled]="disabled()"
           [value]="text()"
@@ -221,6 +222,8 @@ export class TagInputComponent {
   readonly disabled = input(false);
   /** Labels to show as "(new)": not yet in the network (the assistant's `new_skills`). */
   readonly markNew = input<readonly string[]>([]);
+  /** The id of what describes this field (its assistant marker), set on the text input. */
+  readonly describedBy = input<string | null>(null);
 
   protected readonly categories = SKILL_CATEGORY_OPTIONS;
   protected readonly levels = SKILL_LEVEL_OPTIONS;

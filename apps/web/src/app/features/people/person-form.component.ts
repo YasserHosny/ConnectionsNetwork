@@ -3,6 +3,7 @@ import {
   ChangeDetectorRef,
   Component,
   DestroyRef,
+  computed,
   Injector,
   OnInit,
   inject,
@@ -95,6 +96,24 @@ const toSkillTags = (skills: readonly SkillInput[]): TagValue[] =>
 const toIndustryTags = (industries: readonly string[]): TagValue[] =>
   industries.map((label) => ({ label, category: null, level: null }));
 
+/** A field's value in the shape its form control holds it (tags, and plain rows for the arrays). */
+function toControlValue(field: AssistantField, value: PersonFormValue[AssistantField]): unknown {
+  switch (field) {
+    case 'skills':
+      return toSkillTags(value as SkillInput[]);
+    case 'industries':
+      return toIndustryTags(value as string[]);
+    case 'socialLinks':
+      return (value as SocialLinkInput[]).map((l) => ({ kind: l.kind, url: l.url }));
+    case 'contacts':
+      return (value as ContactInput[]).map((c) => ({ kind: c.kind, value: c.value }));
+    default:
+      return value;
+  }
+}
+
+let nextFormId = 0;
+
 /** What a draft stores besides the form value. */
 interface DraftMeta {
   /**
@@ -160,7 +179,12 @@ const nameRequired = (group: AbstractControl): ValidationErrors | null =>
     <!-- A field the assistant changed, until the admin edits it (spec 8.1, "Marking changes"). -->
     <ng-template #mark let-field>
       @if (assistantMarked().has(field)) {
-        <span class="assistant-mark" role="note" [attr.aria-label]="'person.form.assistantMarkLabel' | translate">
+        <span
+          class="assistant-mark"
+          role="note"
+          [id]="markId(field)"
+          [attr.aria-label]="'person.form.assistantMarkLabel' | translate"
+        >
           {{ 'person.form.assistantMark' | translate }}
         </span>
       }
@@ -194,12 +218,12 @@ const nameRequired = (group: AbstractControl): ValidationErrors | null =>
       <section class="names">
         <mat-form-field appearance="outline" subscriptSizing="dynamic">
           <mat-label>{{ 'person.form.nameAr' | translate }}</mat-label>
-          <input matInput dir="rtl" formControlName="nameAr" autocomplete="off" />
+          <input matInput dir="rtl" formControlName="nameAr" [aria-describedby]="markId('nameAr') ?? ''" autocomplete="off" />
         </mat-form-field>
         <ng-container *ngTemplateOutlet="mark; context: { $implicit: 'nameAr' }" />
         <mat-form-field appearance="outline" subscriptSizing="dynamic">
           <mat-label>{{ 'person.form.nameLatin' | translate }}</mat-label>
-          <input matInput dir="ltr" formControlName="nameLatin" autocomplete="off" />
+          <input matInput dir="ltr" formControlName="nameLatin" [aria-describedby]="markId('nameLatin') ?? ''" autocomplete="off" />
         </mat-form-field>
         <ng-container *ngTemplateOutlet="mark; context: { $implicit: 'nameLatin' }" />
         @if (submitAttempted() && form.hasError('nameRequired')) {
@@ -210,7 +234,7 @@ const nameRequired = (group: AbstractControl): ValidationErrors | null =>
       </section>
 
       <!-- The number is what most people know about someone they just met: not under More details. -->
-      <fieldset class="rows contacts" formArrayName="contacts">
+      <fieldset class="rows contacts" formArrayName="contacts" [attr.aria-describedby]="markId('contacts')">
         <legend>{{ 'person.form.contacts' | translate }}</legend>
         <ng-container *ngTemplateOutlet="mark; context: { $implicit: 'contacts' }" />
         @for (row of contacts.controls; track row; let i = $index) {
@@ -249,7 +273,11 @@ const nameRequired = (group: AbstractControl): ValidationErrors | null =>
             {{ (contributor() ? 'contribute.strengthLabel' : 'person.strength.label') | translate }}
           </legend>
           <ng-container *ngTemplateOutlet="mark; context: { $implicit: 'strength' }" />
-          <mat-radio-group formControlName="strength" class="strength-options">
+          <mat-radio-group
+            formControlName="strength"
+            class="strength-options"
+            [attr.aria-describedby]="markId('strength')"
+          >
             @for (option of strengths; track option.value) {
               <mat-radio-button [value]="option.value" [attr.value]="option.value">
                 {{ option.labelKey | translate }}
@@ -278,30 +306,30 @@ const nameRequired = (group: AbstractControl): ValidationErrors | null =>
           @if (mode() === 'add' && !contributor()) {
             <mat-form-field appearance="outline" subscriptSizing="dynamic">
               <mat-label>{{ 'person.form.connectionNote' | translate }}</mat-label>
-              <input matInput formControlName="connectionNote" autocomplete="off" />
+              <input matInput formControlName="connectionNote" [aria-describedby]="markId('connectionNote') ?? ''" autocomplete="off" />
             </mat-form-field>
             <ng-container *ngTemplateOutlet="mark; context: { $implicit: 'connectionNote' }" />
           }
 
           <mat-form-field appearance="outline" subscriptSizing="dynamic">
             <mat-label>{{ 'person.form.headline' | translate }}</mat-label>
-            <input matInput formControlName="headline" autocomplete="off" />
+            <input matInput formControlName="headline" [aria-describedby]="markId('headline') ?? ''" autocomplete="off" />
           </mat-form-field>
           <ng-container *ngTemplateOutlet="mark; context: { $implicit: 'headline' }" />
           <mat-form-field appearance="outline" subscriptSizing="dynamic">
             <mat-label>{{ 'person.form.organization' | translate }}</mat-label>
-            <input matInput formControlName="organization" autocomplete="off" />
+            <input matInput formControlName="organization" [aria-describedby]="markId('organization') ?? ''" autocomplete="off" />
           </mat-form-field>
           <ng-container *ngTemplateOutlet="mark; context: { $implicit: 'organization' }" />
           <mat-form-field appearance="outline" subscriptSizing="dynamic">
             <mat-label>{{ 'person.form.profession' | translate }}</mat-label>
-            <input matInput formControlName="profession" autocomplete="off" />
+            <input matInput formControlName="profession" [aria-describedby]="markId('profession') ?? ''" autocomplete="off" />
           </mat-form-field>
           <ng-container *ngTemplateOutlet="mark; context: { $implicit: 'profession' }" />
 
           <mat-form-field appearance="outline" subscriptSizing="dynamic">
             <mat-label>{{ 'person.form.seniority' | translate }}</mat-label>
-            <select matNativeControl formControlName="seniority">
+            <select matNativeControl formControlName="seniority" [aria-describedby]="markId('seniority') ?? ''">
               <option [ngValue]="null">{{ 'person.form.seniorityNone' | translate }}</option>
               @for (option of seniorities; track option.value) {
                 <option [ngValue]="option.value">{{ option.labelKey | translate }}</option>
@@ -310,7 +338,7 @@ const nameRequired = (group: AbstractControl): ValidationErrors | null =>
           </mat-form-field>
           <ng-container *ngTemplateOutlet="mark; context: { $implicit: 'seniority' }" />
 
-          <fieldset class="available">
+          <fieldset class="available" [attr.aria-describedby]="markId('availableFor')">
             <legend>{{ 'person.form.availableFor' | translate }}</legend>
             <ng-container *ngTemplateOutlet="mark; context: { $implicit: 'availableFor' }" />
             @for (option of availableFor; track option.value) {
@@ -326,12 +354,12 @@ const nameRequired = (group: AbstractControl): ValidationErrors | null =>
 
           <mat-form-field appearance="outline" subscriptSizing="dynamic">
             <mat-label>{{ 'person.form.city' | translate }}</mat-label>
-            <input matInput formControlName="city" autocomplete="off" />
+            <input matInput formControlName="city" [aria-describedby]="markId('city') ?? ''" autocomplete="off" />
           </mat-form-field>
           <ng-container *ngTemplateOutlet="mark; context: { $implicit: 'city' }" />
           <mat-form-field appearance="outline" subscriptSizing="dynamic">
             <mat-label>{{ 'person.form.country' | translate }}</mat-label>
-            <input matInput formControlName="country" autocomplete="off" />
+            <input matInput formControlName="country" [aria-describedby]="markId('country') ?? ''" autocomplete="off" />
           </mat-form-field>
           <ng-container *ngTemplateOutlet="mark; context: { $implicit: 'country' }" />
 
@@ -342,6 +370,7 @@ const nameRequired = (group: AbstractControl): ValidationErrors | null =>
             [disabled]="locked()"
             [value]="form.controls.skills.value"
             [markNew]="newSkills()"
+            [describedBy]="markId('skills')"
             (valueChange)="form.controls.skills.setValue($event)"
           />
           <ng-container *ngTemplateOutlet="mark; context: { $implicit: 'skills' }" />
@@ -351,11 +380,12 @@ const nameRequired = (group: AbstractControl): ValidationErrors | null =>
             [suggest]="suggest"
             [disabled]="locked()"
             [value]="form.controls.industries.value"
+            [describedBy]="markId('industries')"
             (valueChange)="form.controls.industries.setValue($event)"
           />
           <ng-container *ngTemplateOutlet="mark; context: { $implicit: 'industries' }" />
 
-          <fieldset class="rows social-links" formArrayName="socialLinks">
+          <fieldset class="rows social-links" formArrayName="socialLinks" [attr.aria-describedby]="markId('socialLinks')">
             <legend>{{ 'person.form.socialLinks' | translate }}</legend>
             <ng-container *ngTemplateOutlet="mark; context: { $implicit: 'socialLinks' }" />
             @for (row of socialLinks.controls; track row; let i = $index) {
@@ -392,7 +422,7 @@ const nameRequired = (group: AbstractControl): ValidationErrors | null =>
           @if (!contributor()) {
             <mat-form-field appearance="outline" subscriptSizing="dynamic">
               <mat-label>{{ 'person.form.adminNotes' | translate }}</mat-label>
-              <textarea matInput rows="3" formControlName="adminNotes"></textarea>
+              <textarea matInput rows="3" formControlName="adminNotes" [aria-describedby]="markId('adminNotes') ?? ''"></textarea>
               <mat-hint>{{ 'person.form.adminNotesHint' | translate }}</mat-hint>
             </mat-form-field>
             <ng-container *ngTemplateOutlet="mark; context: { $implicit: 'adminNotes' }" />
@@ -620,6 +650,13 @@ export class PersonFormComponent implements OnInit {
   private readonly marked = signal<ReadonlySet<string>>(new Set());
   /** The fields the assistant changed that the admin has not edited since; each shows a marker. */
   readonly assistantMarked = this.marked.asReadonly();
+  /**
+   * The assistant may not change the form now: a save is in flight or done, or a failed create is
+   * locked to what it sent (Retry must resend exactly that). The panel shows this instead of sending.
+   */
+  readonly assistantBlocked = computed(() => this.locked() || this.busy() || this.done());
+  /** Makes the marker ids unique when two forms are on one page. */
+  protected readonly uid = `person-form-${nextFormId++}`;
   /** Skill labels the assistant added that the network does not have yet: their chips say "(new)". */
   protected readonly newSkills = signal<readonly string[]>([]);
 
@@ -735,33 +772,45 @@ export class PersonFormComponent implements OnInit {
    * Applies the assistant's changes: only the fields given, and never `connectTo`. A `null` clears
    * the field; a list replaces the whole field. Each field changed is marked until the admin edits
    * it. The patch goes through the form like typing does, so a draft is kept the same way.
-   * `newSkills` are labels not yet in the network, shown as "(new)". A locked form takes nothing.
+   * Only a field whose value really changes is set and marked, so an echo of what the admin typed
+   * leaves it alone. `newSkills` are labels not yet in the network, shown as "(new)".
+   *
+   * Returns false, changing nothing, while `assistantBlocked()`; true once applied.
    */
-  applyAssistantChanges(changes: AssistantChanges, newSkills: readonly string[]): void {
-    if (this.locked()) return;
+  applyAssistantChanges(changes: AssistantChanges, newSkills: readonly string[]): boolean {
+    if (this.assistantBlocked()) return false;
     const empty = emptyPersonFormValue();
-    const fields = ASSISTANT_FIELDS.filter((field) => changes[field] !== undefined);
     const given = <K extends AssistantField>(field: K): PersonFormValue[K] =>
       (changes[field] ?? empty[field]) as PersonFormValue[K];
+    const current = this.form.getRawValue();
+    const changed: AssistantField[] = [];
     this.assistantPatching = true;
     try {
-      for (const field of fields) {
-        if (field === 'skills') this.form.controls.skills.setValue(toSkillTags(given('skills')));
-        else if (field === 'industries') this.form.controls.industries.setValue(toIndustryTags(given('industries')));
-        else if (field === 'socialLinks') this.setSocialLinks(given('socialLinks'));
+      for (const field of ASSISTANT_FIELDS) {
+        if (changes[field] === undefined) continue;
+        const next = toControlValue(field, given(field));
+        if (JSON.stringify(next) === JSON.stringify(current[field])) continue;
+        if (field === 'socialLinks') this.setSocialLinks(given('socialLinks'));
         else if (field === 'contacts') this.setContacts(given('contacts'));
-        else (this.form.controls[field] as AbstractControl).setValue(given(field));
+        else (this.form.controls[field] as AbstractControl).setValue(next);
+        changed.push(field);
       }
     } finally {
       this.assistantPatching = false;
     }
-    if (fields.length) {
+    if (changed.length) {
       this.form.markAsDirty();
-      this.marked.update((marked) => new Set([...marked, ...fields]));
-      if (fields.some((field) => !ALWAYS_SHOWN.has(field))) this.moreOpen.set(true);
+      this.marked.update((marked) => new Set([...marked, ...changed]));
+      if (changed.some((field) => !ALWAYS_SHOWN.has(field))) this.moreOpen.set(true);
     }
     if (newSkills.length) this.newSkills.update((known) => [...known, ...newSkills]);
     this.cdr.markForCheck();
+    return true;
+  }
+
+  /** The id of a field's assistant marker, while it has one: what the field is described by. */
+  protected markId(field: string): string | null {
+    return this.assistantMarked().has(field) ? `${this.uid}-mark-${field}` : null;
   }
 
   protected onToggle(event: Event): void {
@@ -803,6 +852,7 @@ export class PersonFormComponent implements OnInit {
     this.drafts.clear(this.draftKey());
     this.idempotencyKey = null;
     this.apply(this.startingValue());
+    this.clearAssistantMarks();
     this.draftRestored.set(false);
     this.error.set(null);
     this.moreOpen.set(hasOptionalValues(this.currentValue()));
@@ -860,6 +910,7 @@ export class PersonFormComponent implements OnInit {
         // helpers refuse to add rows to a locked form.
         this.unlock();
         this.apply(failed.value);
+        this.clearAssistantMarks();
         this.draftRestored.set(false);
         this.error.set(null);
         this.cdr.markForCheck();
@@ -990,6 +1041,12 @@ export class PersonFormComponent implements OnInit {
     const key = meta.idempotencyKey;
     this.idempotencyKey = typeof key === 'string' && IDEMPOTENCY_KEY_PATTERN.test(key) ? key : null;
     return { value, idempotencyKey: this.idempotencyKey };
+  }
+
+  /** Back to a form the assistant has not touched: no markers, no "(new)" labels. */
+  private clearAssistantMarks(): void {
+    this.marked.set(new Set());
+    this.newSkills.set([]);
   }
 
   private unmark(field: string): void {

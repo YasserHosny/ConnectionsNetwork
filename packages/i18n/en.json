@@ -83,8 +83,8 @@
         "email": "Email address"
       },
       "kind": "Type",
-      "assistantMark": "Filled by the assistant",
-      "assistantMarkLabel": "Filled by the assistant. Editing this field removes this mark."
+      "assistantMark": "Changed by the assistant",
+      "assistantMarkLabel": "Changed by the assistant. Editing this field removes this mark."
     },
     "strength": {
       "label": "Connection strength",

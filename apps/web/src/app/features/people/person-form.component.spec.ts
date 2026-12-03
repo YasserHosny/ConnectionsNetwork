@@ -937,10 +937,12 @@ describe('PersonFormComponent', () => {
     const form = () => fixture.componentInstance;
     const marked = () => [...form().assistantMarked()].sort();
     const markers = () => Array.from(el().querySelectorAll('.assistant-mark'));
-    const apply = (changes: AssistantChanges, newSkills: string[] = []) => {
-      form().applyAssistantChanges(changes, newSkills);
+    const apply = (changes: AssistantChanges, newSkills: string[] = []): boolean => {
+      const applied = form().applyAssistantChanges(changes, newSkills);
       fixture.detectChanges();
+      return applied;
     };
+    const describedBy = (element: Element | null) => element?.getAttribute('aria-describedby')?.split(' ') ?? [];
 
     it('applies only the given fields and marks them', () => {
       create();
@@ -967,8 +969,10 @@ describe('PersonFormComponent', () => {
       expect(value.city).toBe('Cairo');
       expect(marked()).toEqual(['nameAr', 'skills']);
       expect(markers().length).toBe(2);
-      expect(markers()[0].textContent?.trim()).toBe('Filled by the assistant');
+      expect(markers()[0].textContent?.trim()).toBe('Changed by the assistant');
       expect(markers()[0].getAttribute('aria-label')).toContain('assistant');
+      expect(describedBy(field('nameAr'))).toContain(markers()[0].id);
+      expect(describedBy(el().querySelector('app-tag-input input'))).toContain(markers()[1].id);
       const chips = Array.from(el().querySelectorAll('app-tag-input .chip'));
       expect(chips[0].querySelector('.chip-new')).toBeNull();
       expect(chips[1].querySelector('.chip-new')?.textContent?.trim()).toBe('(new)');
@@ -1055,6 +1059,99 @@ describe('PersonFormComponent', () => {
       expect(form().assistantValue().connectTo).toEqual(target);
       expect(form().assistantValue().nameLatin).toBe('Sara');
       expect(marked()).toEqual(['nameLatin']);
+    });
+
+    it('returns true when applied', () => {
+      create();
+
+      expect(apply({ nameLatin: 'Sara' })).toBeTrue();
+    });
+
+    it('applies nothing and returns false while a failed create is locked', async () => {
+      submitter.and.returnValue(throwError(() => new ApiError('network_error', 'down', 0)));
+      create();
+      setText('nameLatin', 'Sara');
+      chooseStrength('weak');
+      await submit();
+      expect(form().assistantBlocked()).toBeTrue();
+
+      expect(apply({ nameLatin: 'Hoda', city: 'Cairo' })).toBeFalse();
+
+      expect(form().assistantValue().nameLatin).toBe('Sara');
+      expect(form().assistantValue().city).toBe('');
+      expect(marked()).toEqual([]);
+      expect(markers().length).toBe(0);
+    });
+
+    it('applies nothing and returns false while a save is in flight, and after it is done', async () => {
+      const pending = new Subject<unknown>();
+      submitter.and.returnValue(pending);
+      create();
+      setText('nameLatin', 'Sara');
+      chooseStrength('weak');
+      await submit();
+      expect(form().assistantBlocked()).toBeTrue();
+
+      expect(apply({ nameLatin: 'Hoda' })).toBeFalse();
+      expect(form().assistantValue().nameLatin).toBe('Sara');
+
+      pending.next({ ok: true });
+      fixture.detectChanges();
+      expect(apply({ nameLatin: 'Hoda' })).toBeFalse();
+      expect(marked()).toEqual([]);
+    });
+
+    it('does not mark a field whose value it leaves as it is (an echo of what was typed)', () => {
+      create();
+      apply({ nameLatin: 'Sara' });
+      setText('nameLatin', 'Sarah');
+
+      apply({ nameLatin: 'Sarah', headline: '' });
+
+      expect(marked()).toEqual([]);
+      expect(form().assistantValue().nameLatin).toBe('Sarah');
+    });
+
+    it('adding or removing a contact row clears the contacts marker', () => {
+      create();
+      apply({ contacts: [{ kind: 'phone', value: '0100' }] });
+      (el().querySelector('fieldset.contacts button.add-row') as HTMLButtonElement).click();
+      fixture.detectChanges();
+      expect(marked()).toEqual([]);
+
+      apply({ contacts: [{ kind: 'phone', value: '0100' }, { kind: 'email', value: 's@example.com' }] });
+      expect(marked()).toEqual(['contacts']);
+      (el().querySelector('fieldset.contacts .row button') as HTMLButtonElement).click();
+      fixture.detectChanges();
+
+      expect(marked()).toEqual([]);
+      expect(form().assistantValue().contacts).toEqual([{ kind: 'email', value: 's@example.com' }]);
+    });
+
+    it('keeps the markers on the radio, the select and the checkboxes through change detection', () => {
+      create();
+      apply({ strength: 'strong', seniority: 'manager', availableFor: ['freelance'] });
+      fixture.detectChanges();
+      fixture.detectChanges();
+
+      expect(marked()).toEqual(['availableFor', 'seniority', 'strength']);
+      expect(markers().length).toBe(3);
+      const ids = markers().map((m) => m.id);
+      expect(describedBy(el().querySelector('mat-radio-group'))).toEqual([ids[0]]);
+      expect(describedBy(field('seniority'))).toContain(ids[1]);
+      expect(describedBy(el().querySelector('fieldset.available'))).toEqual([ids[2]]);
+    });
+
+    it('discarding the draft clears the markers and the (new) labels', () => {
+      create();
+      apply({ skills: [{ label: 'Rust', category: 'technical', level: null }] }, ['Rust']);
+
+      form()['discardDraft']();
+      fixture.detectChanges();
+      apply({ skills: [{ label: 'Rust', category: 'technical', level: null }] });
+
+      expect(el().querySelector('app-tag-input .chip-new')).toBeNull();
+      expect(marked()).toEqual(['skills']);
     });
 
     it('is kept as a draft after a pause, as typing is, and marks the form dirty', fakeAsync(() => {

@@ -44,6 +44,15 @@ _KNOWN_ERRORS: dict[tuple[int, str], tuple[int, str, str]] = {
         "assistant_rate_limited",
         "The assistant is busy. Try again soon.",
     ),
+    # Speech: the gateway's own refusals, passed on so the web can say what is wrong.
+    (409, "speech_mode_browser"): (
+        409,
+        "assistant_speech_mode_browser",
+        "Speech is set to the browser, not the server.",
+    ),
+    (413, "audio_too_large"): (413, "audio_too_large", "The recording is too large."),
+    (413, "audio_too_long"): (413, "audio_too_long", "The recording is too long."),
+    (415, "unsupported_audio"): (415, "unsupported_audio", "That audio format is not supported."),
     (502, "provider_bad_output"): _FAILED,
     (502, "provider_truncated"): _FAILED,
     (502, "provider_refused"): _FAILED,

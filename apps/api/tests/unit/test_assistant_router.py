@@ -18,7 +18,12 @@ from connections_api.modules.assistant import router as router_module
 from connections_api.modules.assistant.gateway import AssistantError
 from connections_api.modules.assistant.prompt import Vocabulary
 from connections_api.modules.assistant.router import get_gateway
-from connections_api.modules.assistant.schemas import Budget, GatewayResult, GatewayStatus
+from connections_api.modules.assistant.schemas import (
+    Budget,
+    GatewayResult,
+    GatewayStatus,
+    GatewayTranscript,
+)
 
 ADMIN = AdminContext(network_id=uuid4(), person_id=uuid4(), claims={})
 
@@ -371,3 +376,180 @@ def test_a_failed_call_logs_its_code_and_never_text(caplog: pytest.LogCaptureFix
 
     assert r.status_code == 502
     assert_log_line(caplog, status=502, code="assistant_failed")
+
+
+# --- POST /assistant/transcribe -----------------------------------------------------------------
+
+TRANSCRIBE_URL = "/api/v1/assistant/transcribe"
+MAX_AUDIO_BYTES = 10 * 1024 * 1024
+
+
+class FakeSpeech:
+    def __init__(self, text: str = "hello", error: Exception | None = None) -> None:
+        self.text = text
+        self.error = error
+        self.calls: list[dict[str, object]] = []
+
+    def transcribe(self, **kwargs: object) -> GatewayTranscript:
+        self.calls.append(kwargs)
+        if self.error is not None:
+            raise self.error
+        return GatewayTranscript(
+            text=self.text, budget=Budget(used_usd=1.5, cap_usd=10.0, warning=False)
+        )
+
+
+def post_audio(
+    client: TestClient,
+    audio: bytes = b"audio-bytes",
+    content_type: str | None = "audio/webm",
+    language: str | None = None,
+) -> httpx.Response:
+    files = {"file": ("clip", audio, content_type)} if content_type else {"file": ("clip", audio)}
+    data = {"language": language} if language else None
+    return client.post(TRANSCRIBE_URL, files=files, data=data)
+
+
+@pytest.fixture
+def speech_gateway() -> FakeSpeech:
+    return FakeSpeech()
+
+
+@pytest.fixture
+def client_speech(speech_gateway: FakeSpeech) -> Iterator[TestClient]:
+    yield from build_client(speech_gateway)
+
+
+def test_transcribe_forwards_audio_and_returns_text(
+    client_speech: TestClient, speech_gateway: FakeSpeech
+) -> None:
+    r = post_audio(client_speech, b"opus-data", "audio/webm;codecs=opus", language="ar")
+
+    assert r.status_code == 200
+    assert r.json() == {
+        "text": "hello",
+        "budget": {"used_usd": 1.5, "cap_usd": 10.0, "warning": False},
+    }
+    assert speech_gateway.calls == [
+        {
+            "end_user_id": str(ADMIN.person_id),
+            "audio": b"opus-data",
+            "mime": "audio/webm;codecs=opus",
+            "language": "ar",
+        }
+    ]
+
+
+def test_transcribe_language_is_optional_and_content_type_defaults(
+    client_speech: TestClient, speech_gateway: FakeSpeech
+) -> None:
+    r = post_audio(client_speech, b"x", content_type=None)
+
+    assert r.status_code == 200
+    assert speech_gateway.calls[0]["language"] is None
+    assert speech_gateway.calls[0]["mime"] == "application/octet-stream"
+
+
+def test_oversize_upload_is_413_before_gateway(
+    client_speech: TestClient, speech_gateway: FakeSpeech
+) -> None:
+    r = post_audio(client_speech, b"\0" * (MAX_AUDIO_BYTES + 1))
+
+    assert r.status_code == 413
+    assert r.json()["code"] == "audio_too_large"
+    assert speech_gateway.calls == []
+
+
+def test_an_upload_of_exactly_10_mb_is_forwarded(
+    client_speech: TestClient, speech_gateway: FakeSpeech
+) -> None:
+    r = post_audio(client_speech, b"\0" * MAX_AUDIO_BYTES)
+
+    assert r.status_code == 200
+    assert len(speech_gateway.calls) == 1
+
+
+def test_empty_upload_is_422_audio_empty(
+    client_speech: TestClient, speech_gateway: FakeSpeech
+) -> None:
+    r = post_audio(client_speech, b"")
+
+    assert r.status_code == 422
+    assert r.json()["code"] == "audio_empty"
+    assert speech_gateway.calls == []
+
+
+def test_a_missing_file_is_422(client_speech: TestClient, speech_gateway: FakeSpeech) -> None:
+    r = client_speech.post(TRANSCRIBE_URL, data={"language": "ar"})
+
+    assert r.status_code == 422
+    assert speech_gateway.calls == []
+
+
+@pytest.mark.parametrize(
+    ("status", "code"),
+    [
+        (409, "assistant_speech_mode_browser"),
+        (413, "audio_too_large"),
+        (413, "audio_too_long"),
+        (415, "unsupported_audio"),
+        (429, "assistant_budget_exhausted"),
+        (503, "assistant_unavailable"),
+    ],
+)
+def test_transcribe_gateway_errors_pass_through(status: int, code: str) -> None:
+    (client,) = build_client(FakeSpeech(error=AssistantError(status, code, "safe")))
+
+    r = post_audio(client)
+
+    assert r.status_code == status
+    assert r.json()["code"] == code
+
+
+def test_transcribe_not_configured_is_503(client_admin: TestClient) -> None:
+    r = post_audio(client_admin)
+
+    assert r.status_code == 503
+    assert r.json()["code"] == "assistant_not_configured"
+
+
+def test_transcribe_requires_admin(client_anon: TestClient) -> None:
+    assert post_audio(client_anon).status_code == 401
+
+
+def test_transcribe_rate_limited_to_20_a_minute() -> None:
+    (client,) = build_client(FakeSpeech())
+
+    statuses = [post_audio(client).status_code for _ in range(21)]
+
+    assert statuses[:20] == [200] * 20
+    assert statuses[20] == 429
+
+
+def test_transcribe_logs_one_line_and_never_audio_or_transcript(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    (client,) = build_client(FakeSpeech(text=f"{MARKER} transcript"))
+    keep_capturing(caplog)
+
+    with caplog.at_level(logging.DEBUG):
+        r = post_audio(client, f"{MARKER} audio".encode())
+
+    assert r.status_code == 200
+    assert_log_line(caplog, status=200, code="ok")
+    record = next(r for r in caplog.records if r.name.endswith("assistant.router"))
+    assert record.__dict__["bytes"] == len(f"{MARKER} audio")
+
+
+def test_a_failed_transcribe_logs_its_code_and_never_text(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    error = AssistantError(415, "unsupported_audio", f"{MARKER} in a message")
+    (client,) = build_client(FakeSpeech(error=error))
+    keep_capturing(caplog)
+
+    with caplog.at_level(logging.DEBUG):
+        r = post_audio(client, f"{MARKER} audio".encode())
+
+    assert r.status_code == 415
+    assert_log_line(caplog, status=415, code="unsupported_audio")

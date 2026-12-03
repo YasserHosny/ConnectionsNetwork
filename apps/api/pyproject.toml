@@ -20,6 +20,9 @@ dependencies = [
     # jwks.py fetches the signing keys at runtime.
     "httpx==0.28.1",
     "slowapi==0.1.9",
+    # Direct, not transitive: FastAPI refuses Form/File parameters without it (assistant
+    # /transcribe takes a multipart upload).
+    "python-multipart>=0.0.20,<1",
     # Direct, not transitive: scripts/bootstrap_admin.py imports it (load_dotenv).
     "python-dotenv>=1.0,<2",
 ]

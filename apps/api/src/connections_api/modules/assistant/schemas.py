@@ -103,3 +103,8 @@ class PersonDraftResponse(BaseModel):
     budget: Budget
     # For the route's log line only: never part of the answer.
     dropped_count: int = Field(default=0, exclude=True)
+
+
+class TranscribeResponse(BaseModel):
+    text: str
+    budget: Budget

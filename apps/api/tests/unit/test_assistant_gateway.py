@@ -155,7 +155,12 @@ COMPLETE_KWARGS: dict[str, Any] = {
         (502, "provider_unavailable", 502, "assistant_failed"),
         (500, "internal_error", 503, "assistant_unavailable"),
         (503, "whatever", 503, "assistant_unavailable"),
+        (409, "speech_mode_browser", 409, "assistant_speech_mode_browser"),
+        (413, "audio_too_large", 413, "audio_too_large"),
+        (413, "audio_too_long", 413, "audio_too_long"),
+        (415, "unsupported_audio", 415, "unsupported_audio"),
         (502, "something_new", 503, "assistant_unavailable"),
+        (409, "something_new", 503, "assistant_unavailable"),
         (429, "something_new", 503, "assistant_unavailable"),
     ],
 )

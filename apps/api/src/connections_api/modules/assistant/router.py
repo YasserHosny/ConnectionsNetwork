@@ -8,7 +8,7 @@ exist (every parameter would silently become a query parameter).
 import logging
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, File, Form, Request, UploadFile
 
 from connections_api import db
 from connections_api.deps import AdminContext, current_admin
@@ -24,6 +24,7 @@ from connections_api.modules.assistant.schemas import (
     PersonDraftRequest,
     PersonDraftResponse,
     Speech,
+    TranscribeResponse,
 )
 from connections_api.modules.assistant.service import draft_person
 from connections_api.modules.assistant.vocabulary import load_vocabulary
@@ -32,6 +33,8 @@ from connections_api.shared.rate_limit import limiter
 logger = logging.getLogger(__name__)
 
 PERSON_DRAFT_LIMIT = "30/minute"
+TRANSCRIBE_LIMIT = "20/minute"
+MAX_AUDIO_BYTES = 10 * 1024 * 1024
 
 router = APIRouter(prefix="/assistant", tags=["assistant"])
 
@@ -81,6 +84,49 @@ def person_draft(
         raise
     _log_outcome(200, "ok", response.dropped_count, len(response.new_skills))
     return response
+
+
+@router.post("/transcribe", response_model=TranscribeResponse)
+@limiter.limit(TRANSCRIBE_LIMIT)
+def transcribe(
+    request: Request,
+    admin: Admin,
+    gateway: Gateway,
+    file: Annotated[UploadFile, File()],
+    language: Annotated[str | None, Form(max_length=16)] = None,
+) -> TranscribeResponse:
+    """Server speech mode: one recording in, its transcript out.
+
+    At most MAX_AUDIO_BYTES + 1 bytes are read, so an oversize upload is refused (413) without
+    being held whole and before the gateway is called. The gateway decides which formats and
+    lengths it supports. The log line carries the outcome and the size only, never the audio or
+    the transcript.
+    """
+    size = 0
+    try:
+        if gateway is None:
+            raise not_configured()
+        audio = file.file.read(MAX_AUDIO_BYTES + 1)
+        size = len(audio)
+        if size > MAX_AUDIO_BYTES:
+            raise AssistantError(413, "audio_too_large", "The recording is too large.")
+        if size == 0:
+            raise AssistantError(422, "audio_empty", "The recording is empty.")
+        result = gateway.transcribe(
+            end_user_id=str(admin.person_id),
+            audio=audio,
+            mime=file.content_type or "application/octet-stream",
+            language=language or None,
+        )
+    except AssistantError as exc:
+        _log_transcribe(exc.status_code, exc.code, size)
+        raise
+    _log_transcribe(200, "ok", size)
+    return TranscribeResponse(text=result.text, budget=result.budget)
+
+
+def _log_transcribe(status: int, code: str, size: int) -> None:
+    logger.info("assistant transcribe", extra={"status": status, "code": code, "bytes": size})
 
 
 def _log_outcome(status: int, code: str, dropped_count: int = 0, new_skills_count: int = 0) -> None:

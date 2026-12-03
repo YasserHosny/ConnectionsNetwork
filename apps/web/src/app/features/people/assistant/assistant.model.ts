@@ -1,0 +1,77 @@
+import type { PersonFormValue } from '../person-form.model';
+
+/** Gateway spend, as the API reports it after a call. */
+export interface Budget {
+  used_usd: number;
+  cap_usd: number;
+  warning: boolean;
+}
+
+/** Where speech is turned into text: the browser's own recogniser, or our server (a recording). */
+export interface AssistantSpeech {
+  mode: 'browser' | 'server';
+  language: string | null;
+  max_seconds: number;
+}
+
+/**
+ * `GET /assistant/status`. Unavailable (`available: false`) carries a `reason`
+ * (`not_configured` or `unavailable`) and nothing else; a used-up budget is available: false with
+ * `speech` and `budget` still present.
+ */
+export interface AssistantStatus {
+  available: boolean;
+  reason: 'not_configured' | 'unavailable' | null;
+  speech?: AssistantSpeech;
+  budget?: Budget;
+}
+
+/** The form as the assistant sees it: the person form, with who it is connected to reduced to a flag. */
+export type AssistantForm = Omit<PersonFormValue, 'connectTo'> & { connectedToAdmin: boolean };
+
+/** What the assistant may change: any form field except who the person is connected to. */
+export type AssistantChanges = Partial<Omit<PersonFormValue, 'connectTo'>>;
+
+/** One earlier exchange, sent back so the next turn has the conversation so far. */
+export interface AssistantTurn {
+  utterance: string;
+  reply: string;
+}
+
+/** The tier names the admin may answer "don't know" to. */
+export type DeclinableField = 'profession' | 'skills' | 'phone';
+
+export interface PersonDraftRequest {
+  utterance: string;
+  form: AssistantForm;
+  history: AssistantTurn[];
+  declined: DeclinableField[];
+}
+
+export interface PersonDraftResponse {
+  changes: AssistantChanges;
+  reply: string;
+  declined: string[];
+  new_skills: string[];
+  budget: Budget;
+}
+
+export interface TranscribeResponse {
+  text: string;
+  budget: Budget;
+}
+
+/**
+ * The form in the shape the API accepts. Rows with nothing in them (a contact whose value is
+ * blank, a social link whose url is blank) are dropped: the API refuses them. Text is passed as
+ * typed, never trimmed, and `connectTo` becomes `connectedToAdmin`.
+ */
+export function toAssistantForm(value: PersonFormValue): AssistantForm {
+  const { connectTo, contacts, socialLinks, ...rest } = value;
+  return {
+    ...rest,
+    contacts: contacts.filter((c) => c.value.trim() !== ''),
+    socialLinks: socialLinks.filter((l) => l.url.trim() !== ''),
+    connectedToAdmin: connectTo === null,
+  };
+}

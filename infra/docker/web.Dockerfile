@@ -14,6 +14,9 @@ RUN pnpm install --ignore-workspace --frozen-lockfile --config.strict-dep-builds
 # packages/ sits next to apps/web/: tsconfig paths reach ../../packages/domain-types and
 # ../../packages/i18n (the catalogues are bundled into the app from there).
 COPY packages/ /app/packages/
+# The voice-capture widget is imported from its TypeScript source (tsconfig path
+# @assistant-gateway/voice-capture), which sits two levels up from apps/web/ as well.
+COPY apps/assistant-gateway/web/src/ /app/apps/assistant-gateway/web/src/
 COPY apps/web/ ./
 RUN pnpm exec ng build
 

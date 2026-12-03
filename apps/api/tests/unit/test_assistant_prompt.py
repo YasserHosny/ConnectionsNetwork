@@ -201,6 +201,26 @@ def test_messages_alternate_and_keep_last_ten_turns() -> None:
     assert messages[-1] == {"role": "user", "content": "now"}
 
 
+def test_a_blank_reply_is_left_out_so_no_empty_message_is_sent() -> None:
+    # The gateway refuses empty content; two user messages in a row are allowed (they merge).
+    history = [
+        Turn(utterance="u0", reply=""),
+        Turn(utterance="u1", reply="  \n"),
+        Turn(utterance="u2", reply="r2"),
+    ]
+
+    messages = build_messages(history, "now")
+
+    assert messages == [
+        {"role": "user", "content": "u0"},
+        {"role": "user", "content": "u1"},
+        {"role": "user", "content": "u2"},
+        {"role": "assistant", "content": "r2"},
+        {"role": "user", "content": "now"},
+    ]
+    assert all(m["content"].strip() for m in messages)
+
+
 # --- output schema ---------------------------------------------------------------------------
 
 

@@ -4,9 +4,16 @@ from __future__ import annotations
 
 from typing import Annotated, Literal
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    StringConstraints,
+)
 
-from connections_api.modules.assistant.fields import DECLINABLE, FormState
+from connections_api.modules.assistant.fields import DECLINABLE, FormState, drop_invalid_items
 from connections_api.modules.assistant.prompt import MAX_TURNS, Turn
 
 # Seconds of audio the widget may record: the gateway's max_audio_seconds (60) less one, so the
@@ -88,7 +95,8 @@ class PersonDraftRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     utterance: Utterance
-    form: FormState
+    # Invalid list rows are dropped before the form is checked (fields.drop_invalid_items).
+    form: Annotated[FormState, BeforeValidator(drop_invalid_items)]
     history: Annotated[list[HistoryTurn], Field(max_length=MAX_TURNS)] = []
     declined: list[Declinable] = []
 

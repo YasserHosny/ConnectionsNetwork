@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -255,8 +256,8 @@ def test_the_database_transaction_is_closed_before_the_gateway_call() -> None:
 @pytest.mark.parametrize(
     "overrides",
     [
-        {"form": {"contacts": [{"kind": "phone", "value": ""}]}},
         {"form": {"connectTo": "someone"}},
+        {"form": {"contacts": "not a list"}},
         {"utterance": "   "},
         {"utterance": "x" * 2001},
         {"history": [{"utterance": "a", "reply": "b"}] * 11},
@@ -274,6 +275,60 @@ def test_invalid_request_is_422_and_never_reaches_the_gateway(overrides: dict[st
     assert llm.calls == []
 
 
+def test_invalid_form_rows_are_dropped_and_the_turn_goes_on() -> None:
+    llm = FakeLlm()
+    (client,) = build_client(llm)
+    form = {
+        "nameLatin": "Sara",
+        "socialLinks": [
+            {"kind": "website", "url": "my site"},
+            {"kind": "linkedin", "url": "linkedin.com/in/sara"},
+        ],
+        "contacts": [{"kind": "phone", "value": ""}, {"kind": "pager", "value": "1"}],
+        "skills": [{"label": "", "category": "technical"}, {"label": "Go", "category": "nope"}],
+        "industries": ["", "Banking", "x" * 101],
+        "availableFor": ["freelance", "space_travel"],
+    }
+
+    r = post_draft(client, form=form)
+
+    assert r.status_code == 200
+    sent = json.loads(str(llm.calls[0]["context"]))["form"]
+    assert sent["socialLinks"] == [{"kind": "linkedin", "url": "https://linkedin.com/in/sara"}]
+    assert "my site" not in str(llm.calls[0]["context"])
+    assert sent["contacts"] == []
+    assert sent["skills"] == []
+    assert sent["industries"] == ["Banking"]
+    assert sent["availableFor"] == ["freelance"]
+    assert sent["nameLatin"] == "Sara"
+
+
+def test_over_long_form_text_is_still_422_naming_the_field() -> None:
+    llm = FakeLlm()
+    (client,) = build_client(llm)
+
+    r = post_draft(client, form={"organization": "x" * 201})
+
+    assert r.status_code == 422
+    assert [d["loc"] for d in r.json()["details"]] == [["body", "form", "organization"]]
+    assert llm.calls == []
+
+
+def test_a_turn_that_cannot_fit_the_gateway_is_413_and_never_sent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    huge = Vocabulary(skills=[], industries=[f"industry {i:05d} " + "x" * 80 for i in range(1000)])
+    monkeypatch.setattr(router_module, "load_vocabulary", lambda conn: huge)
+    llm = FakeLlm()
+    (client,) = build_client(llm)
+
+    r = post_draft(client)
+
+    assert r.status_code == 413
+    assert r.json()["code"] == "assistant_input_too_large"
+    assert llm.calls == []
+
+
 def test_ten_turns_of_history_and_empty_reply_are_accepted() -> None:
     llm = FakeLlm()
     (client,) = build_client(llm)
@@ -283,7 +338,10 @@ def test_ten_turns_of_history_and_empty_reply_are_accepted() -> None:
     assert r.status_code == 200
     messages = llm.calls[0]["messages"]
     assert isinstance(messages, list)
-    assert len(messages) == 21
+    # The gateway refuses an empty message: a blank reply is left out, never sent as "".
+    assert len(messages) == 11
+    assert [m["role"] for m in messages] == ["user"] * 11
+    assert all(m["content"].strip() for m in messages)
 
 
 def test_not_configured_is_503(client_admin: TestClient) -> None:

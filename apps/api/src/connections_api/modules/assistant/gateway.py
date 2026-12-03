@@ -32,6 +32,7 @@ TIMEOUT_SECONDS = 45.0
 
 _UNAVAILABLE = (503, "assistant_unavailable", "The assistant is unavailable.")
 _FAILED = (502, "assistant_failed", "The assistant could not answer.")
+_INPUT_TOO_LARGE = (413, "assistant_input_too_large", "The conversation is too long.")
 # (gateway status, gateway code) -> (status, code, safe message) returned to the web.
 _KNOWN_ERRORS: dict[tuple[int, str], tuple[int, str, str]] = {
     (429, "budget_exhausted"): (
@@ -50,6 +51,8 @@ _KNOWN_ERRORS: dict[tuple[int, str], tuple[int, str, str]] = {
         "assistant_speech_mode_browser",
         "Speech is set to the browser, not the server.",
     ),
+    # The text of a turn (system, context and messages) is over the use case's max_input_chars.
+    (413, "input_too_large"): _INPUT_TOO_LARGE,
     (413, "audio_too_large"): (413, "audio_too_large", "The recording is too large."),
     (413, "audio_too_long"): (413, "audio_too_long", "The recording is too long."),
     (415, "unsupported_audio"): (415, "unsupported_audio", "That audio format is not supported."),
@@ -72,6 +75,10 @@ class AssistantError(AppError):
 
 def unavailable() -> AssistantError:
     return AssistantError(*_UNAVAILABLE)
+
+
+def input_too_large() -> AssistantError:
+    return AssistantError(*_INPUT_TOO_LARGE)
 
 
 def not_configured() -> AssistantError:

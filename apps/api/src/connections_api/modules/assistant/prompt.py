@@ -250,11 +250,17 @@ def build_context(vocabulary: Vocabulary, form: FormState, declined: Collection[
 
 
 def build_messages(history: Sequence[Turn], utterance: str) -> list[dict[str, str]]:
-    """The last `MAX_TURNS` turns as alternating user/assistant messages, then the utterance."""
+    """The last `MAX_TURNS` turns as alternating user/assistant messages, then the utterance.
+
+    A blank reply (the model may answer filler with nothing) is left out rather than sent empty,
+    which the gateway refuses; the two user messages either side of it are then consecutive,
+    which the Messages API accepts (it merges them).
+    """
     messages: list[dict[str, str]] = []
     for turn in history[-MAX_TURNS:]:
         messages.append({"role": "user", "content": turn.utterance})
-        messages.append({"role": "assistant", "content": turn.reply})
+        if turn.reply.strip():
+            messages.append({"role": "assistant", "content": turn.reply})
     messages.append({"role": "user", "content": utterance})
     return messages
 

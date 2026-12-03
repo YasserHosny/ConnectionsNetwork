@@ -2,17 +2,23 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Iterator
+from contextlib import contextmanager
+from typing import Any
 from uuid import uuid4
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
 from connections_api.deps import AdminContext, current_admin
 from connections_api.main import create_app
+from connections_api.modules.assistant import router as router_module
 from connections_api.modules.assistant.gateway import AssistantError
+from connections_api.modules.assistant.prompt import Vocabulary
 from connections_api.modules.assistant.router import get_gateway
-from connections_api.modules.assistant.schemas import Budget, GatewayStatus
+from connections_api.modules.assistant.schemas import Budget, GatewayResult, GatewayStatus
 
 ADMIN = AdminContext(network_id=uuid4(), person_id=uuid4(), claims={})
 
@@ -144,3 +150,224 @@ def test_get_gateway_is_none_when_unset_and_reuses_one_client_per_config() -> No
     first = get_gateway(both)
     assert first is not None
     assert get_gateway(both) is first
+
+
+# --- POST /assistant/person-draft ---------------------------------------------------------------
+
+DRAFT_URL = "/api/v1/assistant/person-draft"
+MARKER = "MARKER-91"
+
+
+class FakeLlm:
+    def __init__(self, output: object | None = None, error: Exception | None = None) -> None:
+        self.output = output if output is not None else {"changes": {}, "reply": "", "declined": []}
+        self.error = error
+        self.calls: list[dict[str, object]] = []
+        self.tx_open_at_call: list[bool] = []
+
+    def complete(self, **kwargs: object) -> GatewayResult:
+        self.calls.append(kwargs)
+        self.tx_open_at_call.append(TxProbe.open)
+        if self.error is not None:
+            raise self.error
+        return GatewayResult(
+            output=self.output, budget=Budget(used_usd=1.0, cap_usd=10.0, warning=False)
+        )
+
+
+class TxProbe:
+    open = False
+    claims: list[dict[str, str]] = []
+
+
+@pytest.fixture(autouse=True)
+def fake_db(monkeypatch: pytest.MonkeyPatch) -> None:
+    @contextmanager
+    def user_tx(claims: dict[str, str]) -> Iterator[object]:
+        TxProbe.open = True
+        TxProbe.claims.append(claims)
+        try:
+            yield object()
+        finally:
+            TxProbe.open = False
+
+    TxProbe.open = False
+    TxProbe.claims = []
+    monkeypatch.setattr(router_module.db, "user_tx", user_tx)
+    monkeypatch.setattr(
+        router_module, "load_vocabulary", lambda conn: Vocabulary(skills=[], industries=[])
+    )
+
+
+def post_draft(client: TestClient, **overrides: object) -> httpx.Response:
+    body: dict[str, Any] = {"utterance": "ahmed", "form": {}, "history": [], "declined": []}
+    return client.post(DRAFT_URL, json={**body, **overrides})
+
+
+def test_person_draft_returns_changes_reply_and_budget() -> None:
+    llm = FakeLlm(
+        {
+            "changes": {"nameAr": "أحمد", "strength": "strong"},
+            "reply": "طيب",
+            "declined": ["phone"],
+        }
+    )
+    (client,) = build_client(llm)
+
+    r = post_draft(client, utterance="  ahmed  ")
+
+    assert r.status_code == 200
+    assert r.json() == {
+        "changes": {"nameAr": "أحمد", "strength": "strong"},
+        "reply": "طيب",
+        "declined": ["phone"],
+        "new_skills": [],
+        "budget": {"used_usd": 1.0, "cap_usd": 10.0, "warning": False},
+    }
+    assert llm.calls[0]["end_user_id"] == str(ADMIN.person_id)
+    assert llm.calls[0]["messages"] == [{"role": "user", "content": "ahmed"}]
+
+
+def test_person_draft_drops_strength_when_connected_to_someone_else() -> None:
+    llm = FakeLlm({"changes": {"strength": "strong", "city": "Cairo"}, "reply": "", "declined": []})
+    (client,) = build_client(llm)
+
+    r = post_draft(client, form={"connectedToAdmin": False})
+
+    assert r.json()["changes"] == {"city": "Cairo"}
+
+
+def test_the_database_transaction_is_closed_before_the_gateway_call() -> None:
+    llm = FakeLlm()
+    (client,) = build_client(llm)
+
+    assert post_draft(client).status_code == 200
+
+    assert llm.tx_open_at_call == [False]
+    assert TxProbe.claims == [ADMIN.claims]
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"form": {"contacts": [{"kind": "phone", "value": ""}]}},
+        {"form": {"connectTo": "someone"}},
+        {"utterance": "   "},
+        {"utterance": "x" * 2001},
+        {"history": [{"utterance": "a", "reply": "b"}] * 11},
+        {"history": [{"utterance": "a", "reply": "r" * 501}]},
+        {"history": [{"utterance": "a" * 2001, "reply": "b"}]},
+        {"declined": ["strength"]},
+        {"declined": ["name"]},
+    ],
+)
+def test_invalid_request_is_422_and_never_reaches_the_gateway(overrides: dict[str, Any]) -> None:
+    llm = FakeLlm()
+    (client,) = build_client(llm)
+
+    assert post_draft(client, **overrides).status_code == 422
+    assert llm.calls == []
+
+
+def test_ten_turns_of_history_and_empty_reply_are_accepted() -> None:
+    llm = FakeLlm()
+    (client,) = build_client(llm)
+
+    r = post_draft(client, history=[{"utterance": "a", "reply": ""}] * 10, declined=["skills"])
+
+    assert r.status_code == 200
+    messages = llm.calls[0]["messages"]
+    assert isinstance(messages, list)
+    assert len(messages) == 21
+
+
+def test_not_configured_is_503(client_admin: TestClient) -> None:
+    r = post_draft(client_admin)
+
+    assert r.status_code == 503
+    assert r.json()["code"] == "assistant_not_configured"
+    assert TxProbe.claims == []
+
+
+def test_requires_admin(client_anon: TestClient) -> None:
+    assert post_draft(client_anon).status_code == 401
+
+
+def test_gateway_failure_passes_its_code_through() -> None:
+    error = AssistantError(429, "assistant_budget_exhausted", "The assistant budget is used up.")
+    (client,) = build_client(FakeLlm(error=error))
+
+    r = post_draft(client)
+
+    assert r.status_code == 429
+    assert r.json()["code"] == "assistant_budget_exhausted"
+
+
+def test_rate_limited_to_30_a_minute() -> None:
+    (client,) = build_client(FakeLlm())
+
+    statuses = [post_draft(client).status_code for _ in range(31)]
+
+    assert statuses[:30] == [200] * 30
+    assert statuses[30] == 429
+
+
+def _plant() -> dict[str, Any]:
+    return {
+        "utterance": f"{MARKER} utterance",
+        "form": {"nameLatin": f"{MARKER} form"},
+        "history": [{"utterance": f"{MARKER} history", "reply": f"{MARKER} earlier"}],
+    }
+
+
+def keep_capturing(caplog: pytest.LogCaptureFixture) -> None:
+    """create_app() rebuilds the root handlers, which drops pytest's capture handler."""
+    logging.getLogger().addHandler(caplog.handler)
+
+
+def assert_log_line(caplog: pytest.LogCaptureFixture, *, status: int, code: str) -> None:
+    records = [r for r in caplog.records if r.name == "connections_api.modules.assistant.router"]
+    assert len(records) == 1
+    record = records[0]
+    assert record.levelno == logging.INFO
+    assert (record.__dict__["status"], record.__dict__["code"]) == (status, code)
+    assert MARKER not in caplog.text
+    for r in caplog.records:
+        assert MARKER not in repr(r.__dict__)
+
+
+def test_one_log_line_with_counts_and_never_text(caplog: pytest.LogCaptureFixture) -> None:
+    llm = FakeLlm(
+        {
+            "changes": {
+                "nameLatin": MARKER,
+                "bogus": 1,
+                "skills": [{"label": f"{MARKER} skill", "category": "technical"}],
+            },
+            "reply": f"{MARKER} reply",
+            "declined": [],
+        }
+    )
+    (client,) = build_client(llm)
+    keep_capturing(caplog)
+
+    with caplog.at_level(logging.DEBUG):
+        r = post_draft(client, **_plant())
+
+    assert r.status_code == 200
+    assert_log_line(caplog, status=200, code="ok")
+    record = next(r for r in caplog.records if r.name.endswith("assistant.router"))
+    assert record.__dict__["dropped_count"] == 1
+    assert record.__dict__["new_skills_count"] == 1
+
+
+def test_a_failed_call_logs_its_code_and_never_text(caplog: pytest.LogCaptureFixture) -> None:
+    error = AssistantError(502, "assistant_failed", f"{MARKER} in a message")
+    (client,) = build_client(FakeLlm(error=error))
+    keep_capturing(caplog)
+
+    with caplog.at_level(logging.DEBUG):
+        r = post_draft(client, **_plant())
+
+    assert r.status_code == 502
+    assert_log_line(caplog, status=502, code="assistant_failed")

@@ -65,6 +65,10 @@ def unavailable() -> AssistantError:
     return AssistantError(*_UNAVAILABLE)
 
 
+def not_configured() -> AssistantError:
+    return AssistantError(503, "assistant_not_configured", "The assistant is not set up.")
+
+
 class _StatusBody(BaseModel):
     class Speech(BaseModel):
         mode: str

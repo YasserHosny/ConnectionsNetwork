@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import BaseModel
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstraints
+
+from connections_api.modules.assistant.fields import DECLINABLE, FormState
+from connections_api.modules.assistant.prompt import MAX_TURNS, Turn
 
 # Seconds of audio the widget may record: the gateway's max_audio_seconds (60) less one, so the
 # recording stops before the gateway's own limit.
@@ -54,3 +57,49 @@ class AssistantStatus(BaseModel):
     reason: None = None
     speech: Speech
     budget: Budget
+
+
+# --- person-draft (spec 8.2) -------------------------------------------------------------------
+
+UTTERANCE_MAX = 2000
+REPLY_MAX = 500
+
+
+def _declinable(name: str) -> str:
+    if name not in DECLINABLE:
+        raise ValueError("not a field that can be declined")
+    return name
+
+
+Declinable = Annotated[str, AfterValidator(_declinable)]
+Utterance = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=UTTERANCE_MAX)
+]
+
+
+class HistoryTurn(Turn):
+    """An earlier exchange, with the size limits the route enforces."""
+
+    utterance: Annotated[str, Field(min_length=1, max_length=UTTERANCE_MAX)]
+    reply: Annotated[str, Field(max_length=REPLY_MAX)]
+
+
+class PersonDraftRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    utterance: Utterance
+    form: FormState
+    history: Annotated[list[HistoryTurn], Field(max_length=MAX_TURNS)] = []
+    declined: list[Declinable] = []
+
+
+class PersonDraftResponse(BaseModel):
+    """`changes` is parse_draft's: validated, JSON-ready values; `None` means clear the field."""
+
+    changes: dict[str, object]
+    reply: str
+    declined: list[str]
+    new_skills: list[str]
+    budget: Budget
+    # For the route's log line only: never part of the answer.
+    dropped_count: int = Field(default=0, exclude=True)

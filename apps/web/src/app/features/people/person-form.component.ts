@@ -661,6 +661,11 @@ export class PersonFormComponent implements OnInit, AssistantFormHost {
    * locked to what it sent (Retry must resend exactly that). The panel shows this instead of sending.
    */
   readonly assistantBlocked = computed(() => this.locked() || this.busy() || this.done());
+  /** A failed create locked to what it sent: the panel says the form waits for Try again or Start over. */
+  readonly assistantLocked = computed(() => this.locked());
+  private readonly resets = signal(0);
+  /** Bumped when the entry is reset (Discard, Start over), so the assistant starts a new conversation. */
+  readonly assistantResets = this.resets.asReadonly();
   /** Makes the marker ids unique when two forms are on one page. */
   protected readonly uid = `person-form-${nextFormId++}`;
   /** Skill labels the assistant added that the network does not have yet: their chips say "(new)". */
@@ -859,6 +864,7 @@ export class PersonFormComponent implements OnInit, AssistantFormHost {
     this.idempotencyKey = null;
     this.apply(this.startingValue());
     this.clearAssistantMarks();
+    this.resets.update((n) => n + 1);
     this.draftRestored.set(false);
     this.error.set(null);
     this.moreOpen.set(hasOptionalValues(this.currentValue()));
@@ -917,6 +923,7 @@ export class PersonFormComponent implements OnInit, AssistantFormHost {
         this.unlock();
         this.apply(failed.value);
         this.clearAssistantMarks();
+        this.resets.update((n) => n + 1);
         this.draftRestored.set(false);
         this.error.set(null);
         this.cdr.markForCheck();

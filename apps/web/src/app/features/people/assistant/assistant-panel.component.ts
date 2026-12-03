@@ -6,12 +6,12 @@ import {
   DestroyRef,
   ElementRef,
   OnInit,
-  afterRenderEffect,
   computed,
+  effect,
   inject,
   input,
   signal,
-  viewChild,
+  untracked,
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { MatButtonModule } from '@angular/material/button';
@@ -64,6 +64,34 @@ function joinText(base: string, text: string): string {
   return (kept ? `${kept} ${text}` : text).slice(0, MAX_UTTERANCE);
 }
 
+/** `base` then `part` as is (it carries its own leading space), never two spaces at the seam. */
+function appendText(base: string, part: string): string {
+  const joined = base === '' || /\s$/.test(base) ? base + part.trimStart() : base + part;
+  return joined.slice(0, MAX_UTTERANCE);
+}
+
+function commonPrefixLength(a: string, b: string): number {
+  let i = 0;
+  while (i < a.length && i < b.length && a[i] === b[i]) i++;
+  return i;
+}
+
+/** `text` without the `sent` it starts with; null when it no longer starts with it. */
+function withoutSent(text: string, sent: string): string | null {
+  return text.startsWith(sent) ? text.slice(sent.length).trimStart() : null;
+}
+
+/**
+ * One stretch of browser speech. The widget's text is cumulative (all heard so far), so the box is
+ * `base` plus the spoken text. `consumed` is spoken text already part of `base`: when the admin
+ * edits the box mid-speech, the edit becomes the base and only words heard after it are added.
+ */
+interface SpeechSession {
+  base: string;
+  consumed: string;
+  last: string;
+}
+
 /**
  * The voice-add assistant on Add person (spec 8.1). The admin speaks or types into the box and
  * presses Send (never sent by itself, so a misheard sentence can be fixed first); the reply shows
@@ -96,7 +124,6 @@ function joinText(base: string, text: string): string {
         <div class="controls">
           @if (!micOff()) {
             <ag-voice-capture
-              #mic
               [attr.mode]="speech.mode"
               [attr.language]="speech.language"
               [attr.max-seconds]="speech.max_seconds || defaultMaxSeconds"
@@ -114,7 +141,7 @@ function joinText(base: string, text: string): string {
             type="button"
             class="send"
             [disabled]="!canSend()"
-            [attr.aria-busy]="sending() || transcribing()"
+            [attr.aria-busy]="sending() || transcribing() > 0"
             (click)="send()"
           >
             {{ sendLabel() | translate }}
@@ -123,7 +150,7 @@ function joinText(base: string, text: string): string {
         @if (micDenied()) {
           <p class="mic-hint">{{ 'person.assistant.micDenied' | translate }}</p>
         }
-        @if (form().assistantBlocked()) {
+        @if (form().assistantLocked()) {
           <p class="blocked" role="status">{{ 'person.assistant.blocked' | translate }}</p>
         }
         @if (errorKey(); as key) {
@@ -196,7 +223,6 @@ export class AssistantPanelComponent implements OnInit {
 
   private readonly service = inject(AssistantService);
   private readonly destroyRef = inject(DestroyRef);
-  private readonly mic = viewChild<ElementRef<HTMLElement & { state?: string }>>('mic');
 
   private static nextId = 0;
   protected readonly boxId = `assistant-box-${AssistantPanelComponent.nextId++}`;
@@ -207,21 +233,35 @@ export class AssistantPanelComponent implements OnInit {
   protected readonly budget = signal<Budget | null>(null);
   protected readonly text = signal('');
   protected readonly sending = signal(false);
-  protected readonly transcribing = signal(false);
+  /** Recordings sent for transcription whose text has not come back yet. */
+  protected readonly transcribing = signal(0);
   protected readonly reply = signal('');
   protected readonly errorKey = signal<string | null>(null);
   /** The widget cannot be used (no speech support, refused, or the budget ran out): no mic. */
   protected readonly micOff = signal(false);
   protected readonly micDenied = signal(false);
+  /** The widget is listening or recording (its `data-state`). */
+  private readonly micActive = signal(false);
+  /** Browser speech heard but not final yet; null when not speaking. */
+  private readonly speech = signal<SpeechSession | null>(null);
 
+  /**
+   * Not while speaking or recording: the words are not all in the box yet, and what is still to
+   * come would bring back words already sent.
+   */
   protected readonly canSend = computed(
     () =>
-      this.text().trim() !== '' && !this.sending() && !this.transcribing() && !this.form().assistantBlocked(),
+      this.text().trim() !== '' &&
+      !this.sending() &&
+      this.transcribing() === 0 &&
+      !this.micActive() &&
+      this.speech() === null &&
+      !this.form().assistantBlocked(),
   );
   protected readonly sendLabel = computed(() =>
     this.sending()
       ? 'person.assistant.sending'
-      : this.transcribing()
+      : this.transcribing() > 0
         ? 'person.assistant.transcribing'
         : 'person.assistant.send',
   );
@@ -234,15 +274,31 @@ export class AssistantPanelComponent implements OnInit {
   private history: AssistantTurn[] = [];
   /** What the admin said they do not know, as the last reply reported it. */
   private declined: DeclinableField[] = [];
-  /** The box's text when speaking started: live text goes after it. Null when not speaking. */
-  private speechBase: string | null = null;
+  /** Bumped when the form is reset: an answer to a turn sent before that is dropped. */
+  private conversation = 0;
 
   constructor() {
-    // The widget reports "unsupported" as it connects; read its state too, in case that was missed.
-    afterRenderEffect({
-      read: () => {
-        if (this.mic()?.nativeElement.state === 'unavailable') this.micOff.set(true);
-      },
+    // Follow the widget's state (it mirrors it in `data-state`): listening or recording, and
+    // "unavailable", which it may report as it connects, before or without the event being heard.
+    const host = inject<ElementRef<HTMLElement>>(ElementRef).nativeElement;
+    const observer = new MutationObserver((records) => {
+      for (const { target } of records) {
+        if (target instanceof HTMLElement && target.localName === 'ag-voice-capture') {
+          this.onMicState(target.dataset['state']);
+        }
+      }
+    });
+    observer.observe(host, { subtree: true, attributes: true, attributeFilter: ['data-state'] });
+    this.destroyRef.onDestroy(() => observer.disconnect());
+
+    // The form was reset (Discard, Start over): a new conversation, with the words in the box kept.
+    let seenResets: number | null = null;
+    effect(() => {
+      const resets = this.form().assistantResets();
+      untracked(() => {
+        if (seenResets !== null && resets !== seenResets) this.resetConversation();
+        seenResets = resets;
+      });
     });
   }
 
@@ -261,35 +317,43 @@ export class AssistantPanelComponent implements OnInit {
   }
 
   protected onTyped(event: Event): void {
-    this.speechBase = null;
     this.text.set((event.target as HTMLTextAreaElement).value);
+    this.rebaseSpeech();
   }
 
-  /** Browser mode: live text while speaking, then the final text; both after what was typed. */
+  /**
+   * Browser mode: live text while speaking, then the final text; both after what was typed. The
+   * widget's text is everything heard so far, so each event replaces the spoken part.
+   */
   protected onSpeech(event: Event, final: boolean): void {
     const spoken = (event as CustomEvent<{ text: string }>).detail.text;
-    this.speechBase ??= this.text();
-    this.text.set(joinText(this.speechBase, spoken));
-    if (final) this.speechBase = null;
+    const session = this.speech() ?? { base: this.text(), consumed: '', last: '' };
+    const kept = commonPrefixLength(spoken, session.consumed);
+    const fresh = spoken.slice(kept);
+    // Words that extend what was heard carry their own spacing; a revised or new stretch does not.
+    const continues = session.consumed !== '' && kept === session.consumed.length;
+    this.text.set(
+      continues ? appendText(session.base, fresh) : joinText(session.base, session.consumed ? fresh.trimStart() : spoken),
+    );
+    this.speech.set(final ? null : { ...session, last: spoken });
   }
 
-  /** Server mode: the recording goes to the API, and its text after what was typed. */
+  /** Server mode: the recording goes to the API, and its text after what is in the box then. */
   protected onAudio(event: Event): void {
     const { blob } = (event as CustomEvent<{ blob: Blob }>).detail;
-    this.transcribing.set(true);
+    this.transcribing.update((n) => n + 1);
     this.errorKey.set(null);
     this.service
       .transcribe(blob)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (result) => {
-          this.transcribing.set(false);
+          this.transcribing.update((n) => n - 1);
           this.budget.set(result.budget);
-          this.speechBase = null;
           if (result.text.trim()) this.text.set(joinText(this.text(), result.text.trim()));
         },
         error: (failure: unknown) => {
-          this.transcribing.set(false);
+          this.transcribing.update((n) => n - 1);
           this.fail(failure);
         },
       });
@@ -297,21 +361,22 @@ export class AssistantPanelComponent implements OnInit {
 
   protected onMicUnavailable(event: Event): void {
     const reason = (event as CustomEvent<{ reason: string }>).detail?.reason;
-    this.speechBase = null;
-    this.micOff.set(true);
+    this.turnMicOff();
     this.micDenied.set(reason === 'denied');
   }
 
   protected send(): void {
     if (!this.canSend()) return;
     const form = this.form();
-    const utterance = this.text().trim().slice(0, MAX_UTTERANCE);
+    const sent = this.text();
+    const utterance = sent.trim().slice(0, MAX_UTTERANCE);
     const request: PersonDraftRequest = {
       utterance,
       form: toAssistantForm(form.assistantValue()),
       history: [...this.history],
       declined: [...this.declined],
     };
+    const conversation = this.conversation;
     this.sending.set(true);
     this.errorKey.set(null);
     this.service
@@ -321,6 +386,8 @@ export class AssistantPanelComponent implements OnInit {
         next: (response) => {
           this.sending.set(false);
           this.budget.set(response.budget);
+          // The form was reset meanwhile: this answer was for the form as it was.
+          if (conversation !== this.conversation) return;
           // The form may have locked or started saving meanwhile: then nothing was applied, so
           // the turn did not happen. The words stay in the box for later.
           if (!form.applyAssistantChanges(response.changes, response.new_skills)) {
@@ -331,14 +398,51 @@ export class AssistantPanelComponent implements OnInit {
           this.history = [...this.history, { utterance, reply }].slice(-MAX_TURNS);
           this.declined = response.declined.filter(isDeclinable);
           this.reply.set(reply);
-          this.speechBase = null;
-          this.text.set('');
+          // Only what was sent leaves the box: words typed or spoken since stay. A box edited
+          // into something else is left alone.
+          const rest = withoutSent(this.text(), sent);
+          if (rest !== null) {
+            this.text.set(rest);
+            this.rebaseSpeech();
+          }
         },
         error: (failure: unknown) => {
           this.sending.set(false);
-          this.fail(failure);
+          if (conversation === this.conversation) this.fail(failure);
         },
       });
+  }
+
+  private onMicState(state: string | undefined): void {
+    if (state === 'unavailable') {
+      this.turnMicOff();
+      return;
+    }
+    const active = state === 'listening' || state === 'recording';
+    this.micActive.set(active);
+    // Listening ended without a final text (nothing more was heard): the stretch is over.
+    if (!active) this.speech.set(null);
+  }
+
+  /** The mic goes away; typing and Send keep working. */
+  private turnMicOff(): void {
+    this.micOff.set(true);
+    this.micActive.set(false);
+    this.speech.set(null);
+  }
+
+  /** The box changed under live speech: it becomes the base, and only later words are added. */
+  private rebaseSpeech(): void {
+    const session = this.speech();
+    if (session) this.speech.set({ base: this.text(), consumed: session.last, last: session.last });
+  }
+
+  private resetConversation(): void {
+    this.conversation++;
+    this.history = [];
+    this.declined = [];
+    this.reply.set('');
+    this.errorKey.set(null);
   }
 
   /** Says why; the form and the box are left as they were. */
@@ -346,6 +450,6 @@ export class AssistantPanelComponent implements OnInit {
     const code = toApiError(failure).code;
     this.errorKey.set(ERROR_KEYS[code] ?? GENERIC_ERROR_KEY);
     // Spent until the status says otherwise: typing still works, the mic goes.
-    if (code === 'assistant_budget_exhausted') this.micOff.set(true);
+    if (code === 'assistant_budget_exhausted') this.turnMicOff();
   }
 }

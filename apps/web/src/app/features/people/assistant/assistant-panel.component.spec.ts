@@ -7,6 +7,7 @@ import { type Observable, Subject, of, throwError } from 'rxjs';
 
 import { ApiError } from '../../../core/api.client';
 import { AuthService } from '../../../core/auth.service';
+import { DraftStore } from '../../../core/draft.store';
 import { LocaleService } from '../../../core/locale.service';
 import { fakeAuthService, fakeSession, loadCatalogues } from '../../../testing/test-helpers';
 import type { PersonFormValue } from '../person-form.model';
@@ -83,6 +84,13 @@ describe('AssistantPanelComponent', () => {
     const input = el().querySelector(`[formcontrolname="${name}"]`) as HTMLInputElement;
     input.value = value;
     input.dispatchEvent(new Event('input'));
+  }
+
+  /** What the widget does when it starts or stops listening (the panel observes `data-state`). */
+  async function micState(state: string): Promise<void> {
+    mic()!.dataset['state'] = state;
+    await new Promise((resolve) => setTimeout(resolve));
+    fixture.detectChanges();
   }
 
   function emit(type: string, detail: unknown): void {
@@ -407,7 +415,7 @@ describe('AssistantPanelComponent', () => {
 
     expect(sendButton().disabled).toBeTrue();
     expect(el().querySelector('app-assistant-panel .blocked')?.textContent?.trim()).toBe(
-      'The form is waiting for Retry or Start over.',
+      'The form is waiting for you to press Try again or Start over.',
     );
   });
 
@@ -421,7 +429,7 @@ describe('AssistantPanelComponent', () => {
 
     expect(apply).toHaveBeenCalledTimes(1);
     expect(replyRegion().textContent?.trim()).toBe('');
-    expect(panelAlert()).toBe('Nothing was changed: the form is waiting for Retry or Start over.');
+    expect(panelAlert()).toBe('Nothing was changed: the form is waiting for you to press Try again or Start over.');
     expect(box().value).toBe('He lives in Cairo');
 
     apply.and.callThrough();
@@ -437,5 +445,176 @@ describe('AssistantPanelComponent', () => {
     emit('audio', { blob: new Blob(['x']), mimeType: 'audio/webm', seconds: 1 });
 
     expect(assistant.draft).not.toHaveBeenCalled();
+  });
+
+  it('typing while listening keeps the edit and adds only words heard after it', () => {
+    create();
+    emit('interim', { text: 'ده أحمد' });
+    expect(box().value).toBe('ده أحمد');
+
+    type('ده أحمد،');
+    emit('interim', { text: 'ده أحمد سمير' });
+    expect(box().value).toBe('ده أحمد، سمير');
+
+    emit('transcript', { text: 'ده أحمد سمير مهندس' });
+    expect(box().value).toBe('ده أحمد، سمير مهندس');
+
+    type('Name: ده أحمد، سمير مهندس');
+    emit('interim', { text: 'في فودافون' });
+    expect(box().value).toBe('Name: ده أحمد، سمير مهندس في فودافون');
+  });
+
+  it('Send is disabled while the mic is listening or recording, and while words are still coming', async () => {
+    create();
+    type('Sara');
+    expect(sendButton().disabled).toBeFalse();
+
+    await micState('listening');
+    expect(sendButton().disabled).toBeTrue();
+    emit('interim', { text: 'Ali' });
+    expect(sendButton().disabled).toBeTrue();
+    emit('transcript', { text: 'Ali' });
+    await micState('idle');
+    expect(box().value).toBe('Sara Ali');
+    expect(sendButton().disabled).toBeFalse();
+
+    await micState('recording');
+    expect(sendButton().disabled).toBeTrue();
+    await micState('idle');
+    expect(sendButton().disabled).toBeFalse();
+  });
+
+  it('a stretch of listening that ends without a final text ends the live text', async () => {
+    create();
+    await micState('listening');
+    emit('interim', { text: 'Sara' });
+    await micState('idle');
+    expect(sendButton().disabled).toBeFalse();
+
+    type('Omar');
+    emit('interim', { text: 'Ali' });
+    expect(box().value).toBe('Omar Ali');
+  });
+
+  it('on success only the sent words leave the box; words added meanwhile stay', () => {
+    const pending = new Subject<PersonDraftResponse>();
+    assistant.draft.and.returnValue(pending);
+    create();
+    type('Sara');
+    send();
+
+    type('Sara works at Vodafone');
+    pending.next(reply());
+    fixture.detectChanges();
+
+    expect(lastRequest().utterance).toBe('Sara');
+    expect(box().value).toBe('works at Vodafone');
+  });
+
+  it('on success a box edited into something else is left alone', () => {
+    const pending = new Subject<PersonDraftResponse>();
+    assistant.draft.and.returnValue(pending);
+    create();
+    type('Sara');
+    send();
+
+    type('Omar');
+    pending.next(reply());
+    fixture.detectChanges();
+
+    expect(box().value).toBe('Omar');
+  });
+
+  it('speech that starts during a request is not brought back after the sent words leave', () => {
+    const pending = new Subject<PersonDraftResponse>();
+    assistant.draft.and.returnValue(pending);
+    create();
+    type('Sara');
+    send();
+
+    emit('interim', { text: 'Omar' });
+    expect(box().value).toBe('Sara Omar');
+    pending.next(reply());
+    fixture.detectChanges();
+    expect(box().value).toBe('Omar');
+
+    emit('interim', { text: 'Omar Ali' });
+    expect(box().value).toBe('Omar Ali');
+    emit('transcript', { text: 'Omar Ali' });
+    expect(box().value).toBe('Omar Ali');
+  });
+
+  it('server mode: overlapping transcriptions keep Send busy until both are back', () => {
+    assistant.nextStatus = of({ ...AVAILABLE, speech: { mode: 'server', language: null, max_seconds: 59 } });
+    const first = new Subject<TranscribeResponse>();
+    const second = new Subject<TranscribeResponse>();
+    assistant.transcribe.and.returnValues(first, second);
+    create();
+    type('Name:');
+
+    emit('audio', { blob: new Blob(['1']), mimeType: 'audio/webm', seconds: 1 });
+    emit('audio', { blob: new Blob(['2']), mimeType: 'audio/webm', seconds: 1 });
+    first.next({ text: 'Sara', budget: BUDGET });
+    fixture.detectChanges();
+
+    expect(box().value).toBe('Name: Sara');
+    expect(sendButton().disabled).toBeTrue();
+    expect(sendButton().textContent?.trim()).toBe('Transcribing…');
+
+    second.next({ text: 'Ali', budget: BUDGET });
+    fixture.detectChanges();
+    expect(box().value).toBe('Name: Sara Ali');
+    expect(sendButton().disabled).toBeFalse();
+  });
+
+  it('no Try again notice during a normal save', () => {
+    const saving = new Subject<unknown>();
+    submitter.and.returnValue(saving);
+    create();
+    setField('nameLatin', 'Sara');
+    (el().querySelector('mat-radio-button[value="weak"] input') as HTMLInputElement).click();
+    el().querySelector('form')?.dispatchEvent(new Event('submit'));
+    fixture.detectChanges();
+    type('more');
+
+    expect(form().assistantBlocked()).toBeTrue();
+    expect(sendButton().disabled).toBeTrue();
+    expect(el().querySelector('app-assistant-panel .blocked')).toBeNull();
+  });
+
+  it('discarding the draft starts a new conversation', () => {
+    TestBed.inject(DraftStore).save('add-person', { nameLatin: 'Sara Draft', strength: 'strong' });
+    assistant.draft.and.returnValue(of(reply({ reply: 'Noted.', declined: ['phone'] })));
+    create();
+    type('turn 1');
+    send();
+    expect(replyRegion().textContent?.trim()).toBe('Noted.');
+
+    (el().querySelector('button.discard') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    expect(replyRegion().textContent?.trim()).toBe('');
+
+    type('turn 2');
+    send();
+    expect(lastRequest().history).toEqual([]);
+    expect(lastRequest().declined).toEqual([]);
+  });
+
+  it('an answer that arrives after the form was reset is dropped', () => {
+    TestBed.inject(DraftStore).save('add-person', { nameLatin: 'Sara Draft', strength: 'strong' });
+    const pending = new Subject<PersonDraftResponse>();
+    assistant.draft.and.returnValue(pending);
+    create();
+    type('She lives in Cairo');
+    send();
+
+    (el().querySelector('button.discard') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    pending.next(reply({ changes: { city: 'Cairo' }, reply: 'Noted.' }));
+    fixture.detectChanges();
+
+    expect(form().assistantValue().city).toBe('');
+    expect(replyRegion().textContent?.trim()).toBe('');
+    expect(box().value).toBe('She lives in Cairo');
   });
 });

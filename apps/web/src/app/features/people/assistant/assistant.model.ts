@@ -60,6 +60,10 @@ export interface AssistantFormHost {
   applyAssistantChanges(changes: AssistantChanges, newSkills: readonly string[]): boolean;
   /** The form may not be changed now (a save in flight or done, or a locked create). */
   readonly assistantBlocked: Signal<boolean>;
+  /** A failed create is locked: the form waits for Try again or Start over. */
+  readonly assistantLocked: Signal<boolean>;
+  /** Bumped each time the form is reset (Discard, Start over): the conversation starts again. */
+  readonly assistantResets: Signal<number>;
 }
 
 export interface PersonDraftRequest {

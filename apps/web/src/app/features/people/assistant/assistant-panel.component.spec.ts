@@ -265,6 +265,10 @@ describe('AssistantPanelComponent', () => {
       ['assistant_failed', "Didn't catch that, try again."],
       ['assistant_rate_limited', 'Too many requests. Wait a moment and try again.'],
       ['assistant_not_configured', "The assistant isn't set up. You can fill the form by hand."],
+      [
+        'assistant_input_too_large',
+        'That conversation got too long for the assistant. You can fill the rest of the form by hand.',
+      ],
       ['network_error', 'Something went wrong with the assistant. Try again.'],
     ];
     create();
@@ -616,5 +620,83 @@ describe('AssistantPanelComponent', () => {
     expect(form().assistantValue().city).toBe('');
     expect(replyRegion().textContent?.trim()).toBe('');
     expect(box().value).toBe('She lives in Cairo');
+  });
+
+  it('a blank reply changes the form but is not kept in the history', () => {
+    let n = 0;
+    assistant.draft.and.callFake(() => {
+      n += 1;
+      return of(n === 1 ? reply({ changes: { city: 'Cairo' }, reply: '  ' }) : reply({ reply: 'Noted.' }));
+    });
+    create();
+
+    type('um, Cairo');
+    send();
+    expect(form().assistantValue().city).toBe('Cairo');
+    expect(replyRegion().textContent?.trim()).toBe('');
+    expect(box().value).toBe('');
+
+    type('Sara');
+    send();
+    expect(lastRequest().history).toEqual([]);
+
+    type('more');
+    send();
+    expect(lastRequest().history).toEqual([{ utterance: 'Sara', reply: 'Noted.' }]);
+  });
+
+  it('applies the answer against the form as it was sent', () => {
+    const pending = new Subject<PersonDraftResponse>();
+    assistant.draft.and.returnValue(pending);
+    create();
+    setField('city', 'Giza');
+    const sent = form().assistantValue();
+    const apply = spyOn(form(), 'applyAssistantChanges').and.callThrough();
+    type('Sara');
+    send();
+
+    setField('city', 'Cairo');
+    pending.next(reply({ changes: { nameLatin: 'Sara' } }));
+    fixture.detectChanges();
+
+    expect(apply).toHaveBeenCalledOnceWith({ nameLatin: 'Sara' }, [], sent);
+  });
+
+  it('edits made while a request runs win over its answer; untouched fields still apply', () => {
+    const pending = new Subject<PersonDraftResponse>();
+    assistant.draft.and.returnValue(pending);
+    create();
+    type('Sara Ali works at Vodafone, she knows Go, email sara@vodafone.com');
+    send();
+
+    // The admin keeps typing while the assistant thinks: an email in the contact row, a skill
+    // chip, and the organization.
+    const contact = el().querySelector('fieldset.contacts input.contact-value') as HTMLInputElement;
+    contact.value = 'sara@example.com';
+    contact.dispatchEvent(new Event('input'));
+    form()['form'].controls.skills.setValue([{ label: 'Rust', category: 'technical', level: null }]);
+    setField('organization', 'Orange');
+    fixture.detectChanges();
+
+    pending.next(
+      reply({
+        changes: {
+          nameLatin: 'Sara Ali',
+          organization: 'Vodafone',
+          skills: [{ label: 'Go', category: 'technical', level: null }],
+          contacts: [{ kind: 'email', value: 'sara@vodafone.com' }],
+        },
+        new_skills: ['Go'],
+      }),
+    );
+    fixture.detectChanges();
+
+    const value = form().assistantValue();
+    expect(value.nameLatin).toBe('Sara Ali');
+    expect(value.organization).toBe('Orange');
+    expect(value.skills).toEqual([{ label: 'Rust', category: 'technical', level: null }]);
+    expect(value.contacts).toEqual([{ kind: 'whatsapp', value: 'sara@example.com' }]);
+    expect([...form().assistantMarked()]).toEqual(['nameLatin']);
+    expect(el().querySelector('app-tag-input .chip-new')).toBeNull();
   });
 });

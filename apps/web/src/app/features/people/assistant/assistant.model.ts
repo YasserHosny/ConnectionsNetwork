@@ -56,8 +56,11 @@ export const DECLINABLE_FIELDS: readonly DeclinableField[] = ['profession', 'ski
 export interface AssistantFormHost {
   /** The form as it stands, blank rows included. */
   assistantValue(): PersonFormValue;
-  /** Applies a turn's changes; false (nothing applied) while `assistantBlocked()`. */
-  applyAssistantChanges(changes: AssistantChanges, newSkills: readonly string[]): boolean;
+  /**
+   * Applies a turn's changes; false (nothing applied) while `assistantBlocked()`. `sent` is the
+   * form as it was when the turn was sent: a field the admin has changed since keeps their edit.
+   */
+  applyAssistantChanges(changes: AssistantChanges, newSkills: readonly string[], sent?: PersonFormValue): boolean;
   /** The form may not be changed now (a save in flight or done, or a locked create). */
   readonly assistantBlocked: Signal<boolean>;
   /** A failed create is locked: the form waits for Try again or Start over. */

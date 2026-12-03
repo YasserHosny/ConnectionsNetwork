@@ -48,6 +48,7 @@ const ERROR_KEYS: Readonly<Record<string, string>> = {
   assistant_failed: 'person.assistant.errors.failed',
   assistant_rate_limited: 'person.assistant.errors.rateLimited',
   assistant_not_configured: 'person.assistant.errors.notConfigured',
+  assistant_input_too_large: 'person.assistant.errors.inputTooLarge',
   audio_too_long: 'person.assistant.errors.audioTooLong',
   audio_too_large: 'person.assistant.errors.audioTooLarge',
   unsupported_audio: 'person.assistant.errors.unsupportedAudio',
@@ -370,9 +371,11 @@ export class AssistantPanelComponent implements OnInit {
     const form = this.form();
     const sent = this.text();
     const utterance = sent.trim().slice(0, MAX_UTTERANCE);
+    // The form as sent: the answer is applied against it, so edits made meanwhile are kept.
+    const sentForm = form.assistantValue();
     const request: PersonDraftRequest = {
       utterance,
-      form: toAssistantForm(form.assistantValue()),
+      form: toAssistantForm(sentForm),
       history: [...this.history],
       declined: [...this.declined],
     };
@@ -390,12 +393,13 @@ export class AssistantPanelComponent implements OnInit {
           if (conversation !== this.conversation) return;
           // The form may have locked or started saving meanwhile: then nothing was applied, so
           // the turn did not happen. The words stay in the box for later.
-          if (!form.applyAssistantChanges(response.changes, response.new_skills)) {
+          if (!form.applyAssistantChanges(response.changes, response.new_skills, sentForm)) {
             this.errorKey.set(NOT_APPLIED_KEY);
             return;
           }
           const reply = response.reply.slice(0, MAX_REPLY);
-          this.history = [...this.history, { utterance, reply }].slice(-MAX_TURNS);
+          // A blank reply (filler answered with nothing) is not a turn worth sending back.
+          if (reply.trim()) this.history = [...this.history, { utterance, reply }].slice(-MAX_TURNS);
           this.declined = response.declined.filter(isDeclinable);
           this.reply.set(reply);
           // Only what was sent leaves the box: words typed or spoken since stay. A box edited

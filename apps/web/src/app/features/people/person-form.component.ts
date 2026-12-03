@@ -786,19 +786,26 @@ export class PersonFormComponent implements OnInit, AssistantFormHost {
    * Only a field whose value really changes is set and marked, so an echo of what the admin typed
    * leaves it alone. `newSkills` are labels not yet in the network, shown as "(new)".
    *
+   * `sent` is the form as it was when the turn was sent. The admin may keep typing while the
+   * assistant answers: a field whose value is no longer what was sent keeps the admin's edit, and
+   * only the fields left as they were take the answer.
+   *
    * Returns false, changing nothing, while `assistantBlocked()`; true once applied.
    */
-  applyAssistantChanges(changes: AssistantChanges, newSkills: readonly string[]): boolean {
+  applyAssistantChanges(changes: AssistantChanges, newSkills: readonly string[], sent?: PersonFormValue): boolean {
     if (this.assistantBlocked()) return false;
     const empty = emptyPersonFormValue();
     const given = <K extends AssistantField>(field: K): PersonFormValue[K] =>
       (changes[field] ?? empty[field]) as PersonFormValue[K];
     const current = this.form.getRawValue();
+    const now = this.currentValue();
+    const editedSinceSent = (field: AssistantField): boolean =>
+      sent !== undefined && JSON.stringify(now[field]) !== JSON.stringify(sent[field]);
     const changed: AssistantField[] = [];
     this.assistantPatching = true;
     try {
       for (const field of ASSISTANT_FIELDS) {
-        if (changes[field] === undefined) continue;
+        if (changes[field] === undefined || editedSinceSent(field)) continue;
         const next = toControlValue(field, given(field));
         if (JSON.stringify(next) === JSON.stringify(current[field])) continue;
         if (field === 'socialLinks') this.setSocialLinks(given('socialLinks'));
@@ -814,7 +821,8 @@ export class PersonFormComponent implements OnInit, AssistantFormHost {
       this.marked.update((marked) => new Set([...marked, ...changed]));
       if (changed.some((field) => !ALWAYS_SHOWN.has(field))) this.moreOpen.set(true);
     }
-    if (newSkills.length) this.newSkills.update((known) => [...known, ...newSkills]);
+    // Skills the admin changed meanwhile were not applied: their "(new)" labels do not apply either.
+    if (newSkills.length && !editedSinceSent('skills')) this.newSkills.update((known) => [...known, ...newSkills]);
     this.cdr.markForCheck();
     return true;
   }

@@ -105,6 +105,7 @@
         "failed": "Didn't catch that, try again.",
         "rateLimited": "Too many requests. Wait a moment and try again.",
         "notConfigured": "The assistant isn't set up. You can fill the form by hand.",
+        "inputTooLarge": "That conversation got too long for the assistant. You can fill the rest of the form by hand.",
         "audioTooLong": "That recording is too long. Try a shorter one.",
         "audioTooLarge": "That recording is too large. Try a shorter one.",
         "unsupportedAudio": "That recording's format isn't supported. You can type instead.",

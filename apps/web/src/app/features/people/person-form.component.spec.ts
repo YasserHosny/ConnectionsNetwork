@@ -1061,6 +1061,21 @@ describe('PersonFormComponent', () => {
       expect(marked()).toEqual(['nameLatin']);
     });
 
+    it('skips a field changed since the turn was sent, and applies the others', () => {
+      create();
+      setText('nameLatin', 'Sara');
+      const sent = form().assistantValue();
+      setText('nameLatin', 'Sarah');
+
+      const applied = form().applyAssistantChanges({ nameLatin: 'Sara Ali', city: 'Cairo' }, [], sent);
+      fixture.detectChanges();
+
+      expect(applied).toBeTrue();
+      expect(form().assistantValue().nameLatin).toBe('Sarah');
+      expect(form().assistantValue().city).toBe('Cairo');
+      expect(marked()).toEqual(['city']);
+    });
+
     it('returns true when applied', () => {
       create();
 

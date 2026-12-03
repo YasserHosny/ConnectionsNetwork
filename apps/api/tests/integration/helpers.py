@@ -113,6 +113,25 @@ def make_person(
     return row[0]
 
 
+def make_tag(
+    conn: psycopg.Connection[Any],
+    network_id: UUID,
+    kind: str,
+    label: str,
+    *,
+    category: str | None = None,
+    alias_of: UUID | None = None,
+) -> UUID:
+    """A tag (skills need a `category`; industries must not have one), optionally an alias."""
+    row = conn.execute(
+        "insert into tag (network_id, kind, category, label, alias_of_tag_id)"
+        " values (%s, %s::tag_kind, %s::skill_category, %s, %s) returning id",
+        (network_id, kind, category, label, alias_of),
+    ).fetchone()
+    assert row is not None
+    return row[0]
+
+
 def drop_network(conn: psycopg.Connection[Any], network: NetworkFixture) -> None:
     """Delete the network (every table cascades from it) and its members' auth.users rows."""
     with conn.transaction():

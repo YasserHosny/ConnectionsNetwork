@@ -30,7 +30,10 @@ apps:
         model: claude-haiku-4-5                # to be set from the model trial
         effort: low                            # ignored by models without effort
         max_output_tokens: 2000
-        max_input_chars: 20000
+        # System prompt (~13k chars) + context (the vocabulary at ~85 chars a skill, and the form)
+        # + up to 10 turns of history (2 500 chars each) + the utterance. The API trims the oldest
+        # turns to stay under 55 000; keep this above that.
+        max_input_chars: 60000
         speech: {mode: browser, language: ar-EG}
         max_audio_seconds: 60
 

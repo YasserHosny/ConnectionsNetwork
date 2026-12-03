@@ -329,6 +329,8 @@ def test_committed_files_load() -> None:
         cfg = load_config(CONFIG_DIR / name, FAKE_ENV)
         assert "connections" in cfg.apps
         assert cfg.apps["connections"].use_cases["person_add"].model == "claude-haiku-4-5"
+        # Room for the API's 55 000-character turn budget (apps/api assistant/service.py).
+        assert cfg.apps["connections"].use_cases["person_add"].max_input_chars == 60_000
 
     local = load_config(CONFIG_DIR / "local.yaml", FAKE_ENV)
     assert set(local.apps) == {"connections", "connections-trial"}

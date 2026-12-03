@@ -21,6 +21,8 @@ first. The workflow's gateway container-update step is guarded by the repository
   add the repository variable `ASSISTANT_GATEWAY_ENABLED` = `true`. Then run **Actions, Deploy,
   Run workflow** from `main`. From then on every push to `main` also updates the gateway
   container.
+- **Phase D, turn on voice add:** step 8 below, once the gateway container is healthy: size
+  `person_add`, give the API its two settings, then check.
 
 Placeholders: `<ref>` is the Supabase project reference, `<owner>` the GitHub account or
 organisation (lower case), `<pooler host>` the host the dashboard's **Connect** dialog shows for
@@ -213,8 +215,13 @@ are done and the gateway container is healthy.
    thinking shares the cap, so do not copy 4000 either way: size `max_output_tokens` from the
    report's **max output tokens** column for the chosen setting, with headroom. Too low, and
    answers come back cut off (`provider_truncated`, which the API reports as a 502
-   `assistant_failed`). Every model named there needs a `pricing` entry. Merge and let the deploy
-   run (step 6): the config is baked into the image.
+   `assistant_failed`). Every model named there needs a `pricing` entry. Leave
+   `max_input_chars` at 60000 or above: one turn is the system prompt (about 13 000
+   characters), the network's skill and industry labels (about 85 characters a skill), the form,
+   and up to ten earlier turns (2 500 characters each). The API trims the oldest turns to keep a
+   turn under 55 000 characters; a turn that still does not fit says "That conversation got too
+   long" (413 `assistant_input_too_large`). Merge and let the deploy run (step 6): the config is
+   baked into the image.
 2. **Give the API its two settings.** On the `connections-api` container (bunny.net: the
    container's environment variables; the gateway shares the app's network):
 
@@ -227,8 +234,10 @@ are done and the gateway container is healthy.
    be set and non-blank; a blank value counts as unset.
 3. **Check.** Signed in as the admin, open the web app's **Add person** page: the microphone panel
    shows. Or call `GET /api/v1/assistant/status` with the admin's session: it answers
-   `{"available": true, ...}`. Any other answer names a reason (`not_configured` means one of the
-   two variables is missing or blank on the API container).
+   `{"available": true, ...}`. Otherwise it answers `available: false`, and `reason` says why:
+   `not_configured` means one of the two variables is missing or blank on the API container, and
+   `unavailable` that the gateway could not be reached or refused the key. `available: false`
+   with `reason: null` (and `speech` and `budget` present) means the month's budget is used up.
 4. **Request size.** The audio upload route (`POST /api/v1/assistant/transcribe`) is the only
    one that takes more than 1m: Nginx allows it 11m already (`infra/nginx/nginx.conf`) and the API
    enforces the same cap, so there is nothing to change. Anything you put in front of Nginx

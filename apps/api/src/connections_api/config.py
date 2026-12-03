@@ -48,6 +48,15 @@ class Settings(BaseSettings):
     def assistant_configured(self) -> bool:
         return bool(self.assistant_gateway_url) and self.assistant_gateway_key is not None
 
+    @field_validator("assistant_gateway_url", "assistant_gateway_key", mode="before")
+    @classmethod
+    def blank_gateway_setting_is_unset(cls, value: object) -> object:
+        # docker-compose passes `AG_GATEWAY_KEY: ${AG_GATEWAY_KEY:-}`, so "off" arrives as an
+        # empty string. A blank value must mean the assistant is off, not a configured "" key.
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
+
     @field_validator("api_cors_origins", mode="before")
     @classmethod
     def parse_cors_origins(cls, value: object) -> tuple[str, ...] | object:

@@ -245,3 +245,67 @@ money and uses the owner's voice.
 - **Recording page:**
   - A Redo whose speech fails keeps the old transcript next to the new audio, with a notice.
   - The `beforeunload` prompt still shows after saving.
+
+## 4. Voice add (spec 8.1 to 8.4, 10 and 11)
+
+Plan: `docs/superpowers/plans/2026-12-03-voice-add.md`. Turning it on:
+`docs/operations/assistant-gateway.md`, section 8.
+
+### Decisions made on the owner's behalf
+
+- **V1, off by default.** Voice add is on only when `AG_GATEWAY_URL` and `AG_GATEWAY_KEY` are both
+  set and non-blank; `docker-compose.yml` passes the key empty, and the API treats a blank value as
+  unset. The API does not `depend_on` the gateway. Cost if wrong: one line in compose.
+- **V2, vocabulary in a short transaction.** The route loads the skill and industry vocabulary in
+  its own short `db.user_tx` rather than the `admin_tx` dependency, so no transaction stays open
+  during the gateway call (up to 45 s). Cost if wrong: none.
+- **V3, strength dropped server-side.** When `form.connectedToAdmin` is false, the API removes any
+  `strength` from the parsed changes, whatever the model returned. Cost if wrong: a stray strength
+  is shown to the admin, who can clear it.
+- **V4, upload cap in two places.** `POST /api/v1/assistant/transcribe` has its own 11m Nginx
+  location (the other `/api/` routes keep 1m) and a matching 11 MiB guard in the API middleware
+  (`shared/body_limit.py`, error envelope 413 `request_too_large`). Cost if wrong: one more Nginx
+  location.
+- **V5, markers mark real changes only, and are not kept in drafts.** A "Changed by the assistant"
+  marker appears only on a field whose value actually changed. Markers are not saved with the
+  local draft, so they are gone after a reload. Cost if wrong: the admin loses a hint after a
+  reload; the values stay.
+- **V6, a locked form refuses changes.** While the form is locked (waiting for Try again or Start
+  over) or saving, `applyAssistantChanges` applies nothing and returns false; the panel says
+  nothing changed and Send is disabled. Cost if wrong: none.
+- **V7, Send disabled while recording.** Cost if wrong: none.
+- **V8, no auto-send (spec 8.1).** The transcript goes into the text box and the admin presses
+  Send. Cost if wrong: one extra tap per utterance.
+
+### Open follow-ups
+
+Deferred minors from the build review, by area:
+
+- **API client:** the `lru_cache` of gateway clients does not close an evicted httpx client; a
+  `from None` re-raise keeps `__context__`; `get_gateway` uses `assert` to narrow a type; the
+  status route is not rate limited; an `AssistantError` log line is skipped for other failures
+  in `person-draft`.
+- **Vocabulary:** no test where an alias's category differs from its root's; industry aliases are
+  fetched and then discarded.
+- **Prompt and parse:** the `_NEVER_CHANGED` comment is wrong or redundant.
+- **Upload path:** the body-limit docstring overstates the bounding; `content_type` parameters
+  are forwarded to the gateway; the logged byte count is capped at the limit; the middleware cap
+  skips non-canonical path forms (Nginx still caps at 11m, and the route 404s without reading);
+  "MB" and "MiB" are used loosely; `nginx.conf` has a stale SPA comment.
+- **Web form:** `newSkills` is appended even when skills did not change; `applyAssistantChanges`
+  returns true when every field was an unchanged echo; the `tslib` tsconfig path has no
+  explanatory comment.
+- **Panel and widget:**
+  - the microphone stays hidden after `budget_exhausted` until a reload (matches spec 10);
+  - a recogniser that revises earlier words after a mid-speech edit appends a fragment;
+  - a trailing space remains when the interim text shrinks;
+  - `withoutSent` compares strings, not words;
+  - the widget has no timeout if the recogniser never fires `end` after `stop()`, so Send stays
+    disabled until a reload;
+  - Start over's reset has no test of its own.
+- **Copy:** Arabic style tweak for "تم رفض الوصول".
+- **Section 3's Part B items.** `provider_truncated` is handled: the API maps it to 502
+  `assistant_failed`. The `parse_draft` hardening in section 3 was not part of this ledger and is
+  still open (for instance, `dropped` names are not length-capped).
+- **Set `person_add` from the trial report** before turning voice add on (runbook section 8);
+  production still holds the placeholder `claude-haiku-4-5`, `low`, 2000.

@@ -4,3 +4,5 @@ b031d8bba91d9433f6746731ee90fbc15c331671:apps/web/src/app/features/contribute/co
 # Fake 64-hex key hashes ("0123456789abcdef" * 4) in the gateway's config-file tests; not real credentials.
 1105ecfb7d8e91f0b5ca14fe8e07a521adc04407:apps/assistant-gateway/tests/unit/test_config_file.py:generic-api-key:24
 1105ecfb7d8e91f0b5ca14fe8e07a521adc04407:apps/assistant-gateway/tests/unit/test_config_file.py:generic-api-key:25
+# Fake trial app key ("ag-trial-test-key-…") used as a fixture in the trial runner tests; not a real credential.
+ec49e5d81e219164628b039bb10d32ba43dd1a7b:scripts/voice_add_trial/tests/test_run.py:generic-api-key:31

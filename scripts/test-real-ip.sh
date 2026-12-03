@@ -6,7 +6,8 @@
 # API in the same network namespace (as in the bunny.net app): uvicorn 0.34.0 started with the
 # image's own flags (--proxy-headers --forwarded-allow-ips 127.0.0.1), answering with the
 # request.client.host it sees. Requests carry the headers bunny.net's CDN sends an origin:
-# X-Real-IP (the visitor) and X-Forwarded-For. Both settings of TRUST_CDN_REAL_IP are checked.
+# X-Real-IP (the visitor) and X-Forwarded-For. Both settings of TRUST_CDN_REAL_IP are checked,
+# and so are the request body caps (the transcribe upload's 11m against the other paths' 1m).
 #
 # Docker only. Usage: scripts/test-real-ip.sh   (exit 0 = all cases pass)
 set -euo pipefail
@@ -25,6 +26,8 @@ docker run -d --name "$API" -p 127.0.0.1::80 python:3.12-alpine sh -c '
   cat > /app.py <<EOF
 async def app(scope, receive, send):
     host = (scope.get("client") or ("none",))[0]
+    while (await receive()).get("more_body"):  # read the whole body, as an API would
+        pass
     await send({"type": "http.response.start", "status": 200,
                 "headers": [(b"content-type", b"text/plain")]})
     await send({"type": "http.response.body", "body": host.encode()})
@@ -45,6 +48,7 @@ start_nginx() {
     -e SUPABASE_URL=https://example.supabase.co -e SUPABASE_ANON_KEY=test-key \
     -v "$PWD/infra/nginx/nginx.conf:/etc/nginx/templates/default.conf.template:ro" \
     -v "$PWD/infra/nginx/security-headers.inc:/etc/nginx/templates/security-headers.inc.template:ro" \
+    -v "$PWD/infra/nginx/api-proxy.inc:/etc/nginx/templates/api-proxy.inc.template:ro" \
     -v "$PWD/infra/nginx/entrypoint.sh:/usr/local/bin/web-entrypoint.sh:ro" \
     --entrypoint /usr/local/bin/web-entrypoint.sh nginx:1.27-alpine >/dev/null
   for _ in $(seq 90); do
@@ -102,6 +106,39 @@ check "client-written X-Forwarded-For ignored" "$PEER" -H 'X-Forwarded-For: 192.
 echo "== TRUST_CDN_REAL_IP=false"
 start_nginx false
 check "client-written X-Real-IP ignored" "$PEER" -H 'X-Real-IP: 192.0.2.77'
+
+# Body caps (the running Nginx is the last one started). The transcribe upload may carry a voice
+# recording; every other API path stays at 1m. A 413 from Nginx itself has an HTML body.
+# check_post <name> <expected status> <path> <body size in MiB>
+check_post() {
+  local got
+  got="$(head -c "$(($4 * 1024 * 1024))" /dev/zero |
+    { curl -sS -o /dev/null -w '%{http_code}' --data-binary @- "http://127.0.0.1:$PORT$3" || echo " curl-exit-$?"; })"
+  if [ "$got" = "$2" ]; then
+    echo "PASS  $1: $got"
+  else
+    echo "FAIL  $1: got $got, want $2"
+    fails=$((fails + 1))
+  fi
+}
+echo "== Request body caps"
+check_post "2 MiB to the transcribe route is proxied" 200 /api/v1/assistant/transcribe 2
+check_post "10 MiB to the transcribe route is proxied" 200 /api/v1/assistant/transcribe 10
+check_post "12 MiB to the transcribe route is refused" 413 /api/v1/assistant/transcribe 12
+check_post "2 MiB to any other API path is refused" 413 /api/v1/people 2
+check_post "a small body to any other API path is proxied" 200 /api/v1/people 0
+# The upload's own location carries the same headers as the general one (one include, api-proxy.inc).
+for path in /api/v1/assistant/transcribe /api/v1/people; do
+  headers="$(curl -sS -D - -o /dev/null --data-binary x "http://127.0.0.1:$PORT$path" | tr -d '\r' | tr 'A-Z' 'a-z')"
+  for want in 'cache-control: no-store' 'content-security-policy:' 'x-content-type-options:'; do
+    if [ "$(printf '%s\n' "$headers" | grep -c "^$want")" = 1 ]; then
+      echo "PASS  $path sends one '$want'"
+    else
+      echo "FAIL  $path: want exactly one '$want'"
+      fails=$((fails + 1))
+    fi
+  done
+done
 
 if [ "$fails" -ne 0 ]; then
   echo "$fails case(s) failed"

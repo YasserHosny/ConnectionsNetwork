@@ -25,6 +25,7 @@ ARG BUILD_SHA=dev
 COPY --from=build /app/apps/web/dist/web/browser /usr/share/nginx/html
 COPY infra/nginx/nginx.conf /etc/nginx/templates/default.conf.template
 COPY infra/nginx/security-headers.inc /etc/nginx/templates/security-headers.inc.template
+COPY infra/nginx/api-proxy.inc /etc/nginx/templates/api-proxy.inc.template
 COPY infra/nginx/entrypoint.sh /usr/local/bin/web-entrypoint.sh
 
 # The committed runtime-config.json is a local-development placeholder; the entrypoint writes

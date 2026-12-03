@@ -309,6 +309,11 @@ Do not set `SUPABASE_JWT_SECRET` (hosted tokens are verified against the project
 keys, and any HS256 token is refused), and leave `FORWARDED_ALLOW_IPS` unset (the image default,
 `127.0.0.1`, is Nginx in the same app). Never set it to `*`.
 
+Request body caps: Nginx limits `/api/` to 1m, except the voice upload `POST
+/api/v1/assistant/transcribe`, which takes up to 11m (`infra/nginx/nginx.conf`; 10 MB of audio plus
+form framing). The API enforces the same 11 MiB on that path itself (`shared/body_limit.py`).
+Any proxy or CDN in front of Nginx must allow 11 MB bodies on that path too.
+
 Verify: both containers are healthy in the dashboard. A web container that restarts in a loop
 prints the reason (`SUPABASE_URL must be a bare origin` and similar); an API container that restarts
 prints which setting is missing. Then run the workflow once more (or restart) so the new settings

@@ -97,10 +97,13 @@ def transcribe(
 ) -> TranscribeResponse:
     """Server speech mode: one recording in, its transcript out.
 
-    At most MAX_AUDIO_BYTES + 1 bytes are read, so an oversize upload is refused (413) without
-    being held whole and before the gateway is called. The gateway decides which formats and
-    lengths it supports. The log line carries the outcome and the size only, never the audio or
-    the transcript.
+    Starlette spools the whole multipart body to a temporary file before this function runs, and
+    before the admin check: Nginx (11m on this path) and the BodySizeLimit middleware
+    (shared/body_limit.py, 11 MiB) bound it, so an unauthenticated caller cannot make the API
+    spool more. Here at most MAX_AUDIO_BYTES + 1 bytes are read, so audio over 10 MiB is refused
+    (413) before the gateway is called. The gateway decides which formats and lengths it
+    supports. The log line carries the outcome and the size only, never the audio or the
+    transcript.
     """
     size = 0
     try:

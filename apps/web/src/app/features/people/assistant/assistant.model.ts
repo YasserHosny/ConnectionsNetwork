@@ -29,8 +29,13 @@ export interface AssistantStatus {
 /** The form as the assistant sees it: the person form, with who it is connected to reduced to a flag. */
 export type AssistantForm = Omit<PersonFormValue, 'connectTo'> & { connectedToAdmin: boolean };
 
-/** What the assistant may change: any form field except who the person is connected to. */
-export type AssistantChanges = Partial<Omit<PersonFormValue, 'connectTo'>>;
+/**
+ * What the assistant may change: any form field except who the person is connected to. A field
+ * left out is unchanged; `null` clears it (`''` for text, `null` for a choice, `[]` for a list).
+ */
+export type AssistantChanges = {
+  [K in keyof Omit<PersonFormValue, 'connectTo'>]?: PersonFormValue[K] | null;
+};
 
 /** One earlier exchange, sent back so the next turn has the conversation so far. */
 export interface AssistantTurn {

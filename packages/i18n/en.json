@@ -82,7 +82,9 @@
         "phone": "Phone number",
         "email": "Email address"
       },
-      "kind": "Type"
+      "kind": "Type",
+      "assistantMark": "Filled by the assistant",
+      "assistantMarkLabel": "Filled by the assistant. Editing this field removes this mark."
     },
     "strength": {
       "label": "Connection strength",
@@ -147,7 +149,8 @@
       "categoryPlaceholder": "Choose a category",
       "categoryRequired": "Choose a category for this skill.",
       "pendingNotAdded": "Choose a category for {{label}} and add it, or clear the text, before saving.",
-      "remove": "Remove {{label}}"
+      "remove": "Remove {{label}}",
+      "new": "(new)"
     },
     "duplicates": {
       "title": "This person may already exist",

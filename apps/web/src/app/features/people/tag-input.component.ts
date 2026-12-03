@@ -1,4 +1,14 @@
-import { ChangeDetectionStrategy, Component, DestroyRef, inject, input, model, signal, viewChild } from '@angular/core';
+import {
+  ChangeDetectionStrategy,
+  Component,
+  DestroyRef,
+  computed,
+  inject,
+  input,
+  model,
+  signal,
+  viewChild,
+} from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { MatAutocompleteModule, MatAutocompleteTrigger } from '@angular/material/autocomplete';
 import { MatButtonModule } from '@angular/material/button';
@@ -18,6 +28,7 @@ import {
 } from './person-form.model';
 
 const SUGGEST_DELAY_MS = 300;
+const normalise = (label: string): string => label.trim().toLowerCase();
 
 /**
  * Free-text tags with autocomplete. A skill needs a category (chosen here, or taken from the
@@ -43,6 +54,9 @@ const SUGGEST_DELAY_MS = 300;
         @for (tag of value(); track tag.label; let i = $index) {
           <li class="chip">
             <span class="chip-label">{{ tag.label }}</span>
+            @if (isNew(tag.label)) {
+              <span class="chip-new">{{ 'person.tags.new' | translate }}</span>
+            }
             @if (tag.category) {
               <span class="chip-category">{{ categoryKey(tag.category) | translate }}</span>
             }
@@ -145,6 +159,10 @@ const SUGGEST_DELAY_MS = 300;
       border-radius: 16px;
       background: var(--mat-sys-surface-container);
     }
+    .chip-new {
+      color: var(--mat-sys-primary);
+      font-size: 0.8rem;
+    }
     .chip-category {
       color: var(--mat-sys-on-surface-variant);
       font-size: 0.8rem;
@@ -201,6 +219,8 @@ export class TagInputComponent {
   readonly value = model<TagValue[]>([]);
   /** Read-only: the chips are shown, nothing can be typed, added, removed or changed. */
   readonly disabled = input(false);
+  /** Labels to show as "(new)": not yet in the network (the assistant's `new_skills`). */
+  readonly markNew = input<readonly string[]>([]);
 
   protected readonly categories = SKILL_CATEGORY_OPTIONS;
   protected readonly levels = SKILL_LEVEL_OPTIONS;
@@ -211,6 +231,7 @@ export class TagInputComponent {
   protected readonly queries = new Subject<string>();
 
   private readonly trigger = viewChild(MatAutocompleteTrigger);
+  private readonly newLabels = computed(() => new Set(this.markNew().map(normalise)));
 
   constructor() {
     this.queries
@@ -222,6 +243,10 @@ export class TagInputComponent {
         takeUntilDestroyed(inject(DestroyRef)),
       )
       .subscribe((found) => this.suggestions.set(found));
+  }
+
+  protected isNew(label: string): boolean {
+    return this.newLabels().has(normalise(label));
   }
 
   protected categoryKey(category: SkillCategory): string {

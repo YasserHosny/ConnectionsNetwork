@@ -82,7 +82,9 @@
         "phone": "رقم الهاتف",
         "email": "البريد الإلكتروني"
       },
-      "kind": "النوع"
+      "kind": "النوع",
+      "assistantMark": "عبّأها المساعد",
+      "assistantMarkLabel": "عبّأ المساعد هذا الحقل. تزول هذه العلامة حين تعدّله."
     },
     "strength": {
       "label": "قوة العلاقة",
@@ -147,7 +149,8 @@
       "categoryPlaceholder": "اختر تصنيفًا",
       "categoryRequired": "اختر تصنيفًا لهذه المهارة.",
       "pendingNotAdded": "اختر تصنيفًا لـ{{label}} ثم أضِفه، أو امسح النص، قبل الحفظ.",
-      "remove": "إزالة {{label}}"
+      "remove": "إزالة {{label}}",
+      "new": "(جديدة)"
     },
     "duplicates": {
       "title": "قد يكون هذا الشخص موجودًا بالفعل",

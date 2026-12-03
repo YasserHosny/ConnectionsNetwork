@@ -103,6 +103,20 @@ describe('TagInputComponent', () => {
     ]);
   });
 
+  it('tag-input shows (new) for labels in markNew', () => {
+    create('skill');
+    fixture.componentRef.setInput('value', [
+      { label: 'Python', category: 'technical', level: null },
+      { label: 'Rust', category: 'technical', level: null },
+    ]);
+    fixture.componentRef.setInput('markNew', ['  rust ']);
+    fixture.detectChanges();
+
+    const chips = Array.from(el().querySelectorAll('.chip'));
+    expect(chips[0].querySelector('.chip-new')).toBeNull();
+    expect(chips[1].querySelector('.chip-new')?.textContent?.trim()).toBe('(new)');
+  });
+
   it('removes a chip', () => {
     create('industry');
     typeText('Banking');

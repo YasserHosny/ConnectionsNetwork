@@ -51,7 +51,8 @@ import { isContactPickerSupported, pickContact } from '../../core/contact-picker
 import { DraftStore } from '../../core/draft.store';
 import { IDEMPOTENCY_KEY_PATTERN, newIdempotencyKey } from '../../core/idempotency';
 import { ConfirmDialog, type ConfirmDialogData } from '../../layout/confirm.dialog';
-import type { AssistantChanges } from './assistant/assistant.model';
+import { AssistantPanelComponent } from './assistant/assistant-panel.component';
+import type { AssistantChanges, AssistantFormHost } from './assistant/assistant.model';
 import { type PersonErrorMessage, personErrorMessage } from './person-errors';
 import {
   AVAILABLE_FOR_OPTIONS,
@@ -173,6 +174,7 @@ const nameRequired = (group: AbstractControl): ValidationErrors | null =>
     PersonPickerComponent,
     IsolatePipe,
     NgTemplateOutlet,
+    AssistantPanelComponent,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
@@ -189,6 +191,10 @@ const nameRequired = (group: AbstractControl): ValidationErrors | null =>
         </span>
       }
     </ng-template>
+
+    @if (assistant() && mode() === 'add' && !contributor()) {
+      <app-assistant-panel [form]="this" />
+    }
 
     <form [formGroup]="form" (ngSubmit)="submit()" novalidate>
       @if (draftRestored()) {
@@ -596,7 +602,7 @@ const nameRequired = (group: AbstractControl): ValidationErrors | null =>
     }
   `,
 })
-export class PersonFormComponent implements OnInit {
+export class PersonFormComponent implements OnInit, AssistantFormHost {
   readonly mode = input<'add' | 'edit'>('add');
   /** Where a failed save keeps its draft: "add-person" or "edit-person:<id>". */
   readonly draftKey = input.required<string>();

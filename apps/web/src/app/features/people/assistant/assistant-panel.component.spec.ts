@@ -1,0 +1,441 @@
+import { provideHttpClient } from '@angular/common/http';
+import { provideHttpClientTesting } from '@angular/common/http/testing';
+import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { provideRouter } from '@angular/router';
+import { provideTranslateService } from '@ngx-translate/core';
+import { type Observable, Subject, of, throwError } from 'rxjs';
+
+import { ApiError } from '../../../core/api.client';
+import { AuthService } from '../../../core/auth.service';
+import { LocaleService } from '../../../core/locale.service';
+import { fakeAuthService, fakeSession, loadCatalogues } from '../../../testing/test-helpers';
+import type { PersonFormValue } from '../person-form.model';
+import { PersonFormComponent } from '../person-form.component';
+import type {
+  AssistantStatus,
+  Budget,
+  PersonDraftRequest,
+  PersonDraftResponse,
+  TranscribeResponse,
+} from './assistant.model';
+import { AssistantService } from './assistant.service';
+
+const BUDGET: Budget = { used_usd: 0.5, cap_usd: 5, warning: false };
+const AVAILABLE: AssistantStatus = {
+  available: true,
+  reason: null,
+  speech: { mode: 'browser', language: 'ar-EG', max_seconds: 59 },
+  budget: BUDGET,
+};
+const LIMIT_MESSAGE = "The assistant has reached this month's limit. You can still fill the form by hand.";
+
+function reply(overrides: Partial<PersonDraftResponse> = {}): PersonDraftResponse {
+  return { changes: {}, reply: 'Noted.', declined: [], new_skills: [], budget: BUDGET, ...overrides };
+}
+
+class FakeAssistantService {
+  nextStatus: Observable<AssistantStatus> = of(AVAILABLE);
+  readonly status = jasmine.createSpy('status').and.callFake(() => this.nextStatus);
+  readonly draft = jasmine
+    .createSpy<(request: PersonDraftRequest) => Observable<PersonDraftResponse>>('draft')
+    .and.returnValue(of(reply()));
+  readonly transcribe = jasmine
+    .createSpy<(audio: Blob) => Observable<TranscribeResponse>>('transcribe')
+    .and.returnValue(of({ text: '', budget: BUDGET }));
+}
+
+describe('AssistantPanelComponent', () => {
+  let fixture: ComponentFixture<PersonFormComponent>;
+  let assistant: FakeAssistantService;
+  let submitter: jasmine.Spy<(value: PersonFormValue, key: string, retry: boolean) => Observable<unknown>>;
+
+  const el = () => fixture.nativeElement as HTMLElement;
+  const form = () => fixture.componentInstance;
+  const panel = () => el().querySelector('app-assistant-panel .assistant');
+  const box = () => el().querySelector('app-assistant-panel textarea') as HTMLTextAreaElement;
+  const sendButton = () => el().querySelector('app-assistant-panel button.send') as HTMLButtonElement;
+  const mic = () => el().querySelector('app-assistant-panel ag-voice-capture') as HTMLElement | null;
+  const replyRegion = () => el().querySelector('app-assistant-panel .reply') as HTMLElement;
+  const panelAlert = () => el().querySelector('app-assistant-panel [role=alert]')?.textContent?.trim() ?? '';
+  const lastRequest = () => assistant.draft.calls.mostRecent().args[0];
+
+  function create(inputs: Record<string, unknown> = {}): void {
+    fixture = TestBed.createComponent(PersonFormComponent);
+    fixture.componentRef.setInput('draftKey', 'add-person');
+    fixture.componentRef.setInput('submitter', submitter);
+    fixture.componentRef.setInput('assistant', true);
+    for (const [key, value] of Object.entries(inputs)) fixture.componentRef.setInput(key, value);
+    fixture.detectChanges();
+  }
+
+  function type(text: string): void {
+    box().value = text;
+    box().dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+  }
+
+  function send(): void {
+    sendButton().click();
+    fixture.detectChanges();
+  }
+
+  function setField(name: string, value: string): void {
+    const input = el().querySelector(`[formcontrolname="${name}"]`) as HTMLInputElement;
+    input.value = value;
+    input.dispatchEvent(new Event('input'));
+  }
+
+  function emit(type: string, detail: unknown): void {
+    mic()!.dispatchEvent(new CustomEvent(type, { detail, bubbles: true, composed: true }));
+    fixture.detectChanges();
+  }
+
+  beforeEach(() => {
+    localStorage.clear();
+    assistant = new FakeAssistantService();
+    submitter = jasmine.createSpy('submitter').and.returnValue(of({ ok: true }));
+    TestBed.configureTestingModule({
+      providers: [
+        provideRouter([]),
+        provideHttpClient(),
+        provideHttpClientTesting(),
+        provideTranslateService(),
+        { provide: AuthService, useValue: fakeAuthService(fakeSession('aal2')) },
+        { provide: AssistantService, useValue: assistant },
+      ],
+    });
+    loadCatalogues();
+    TestBed.inject(LocaleService).setLocale('en');
+  });
+
+  afterEach(() => localStorage.clear());
+
+  it('renders nothing when status is unavailable', () => {
+    assistant.nextStatus = of({ available: false, reason: 'not_configured' });
+    create();
+
+    expect(assistant.status).toHaveBeenCalledTimes(1);
+    expect(panel()).toBeNull();
+    expect(mic()).toBeNull();
+  });
+
+  it('renders nothing when the budget is used up, or the status call fails', () => {
+    assistant.nextStatus = of({
+      available: false,
+      reason: null,
+      speech: AVAILABLE.speech,
+      budget: { used_usd: 5, cap_usd: 5, warning: true },
+    });
+    create();
+    expect(panel()).toBeNull();
+
+    assistant.nextStatus = throwError(() => new ApiError('assistant_unavailable', 'down', 503));
+    create();
+    expect(panel()).toBeNull();
+  });
+
+  it('is not offered in edit mode or to a contributor', () => {
+    create({ mode: 'edit' });
+    expect(el().querySelector('app-assistant-panel')).toBeNull();
+
+    create({ contributor: true });
+    expect(el().querySelector('app-assistant-panel')).toBeNull();
+  });
+
+  it('shows the panel with the widget configured from status', () => {
+    create();
+
+    expect(panel()).not.toBeNull();
+    expect(box().getAttribute('dir')).toBe('auto');
+    expect(box().maxLength).toBe(2000);
+    expect(mic()?.getAttribute('mode')).toBe('browser');
+    expect(mic()?.getAttribute('language')).toBe('ar-EG');
+    expect(mic()?.getAttribute('max-seconds')).toBe('59');
+    expect(mic()?.getAttribute('label-start')).toBe('Start voice input');
+    expect(mic()?.getAttribute('label-stop')).toBe('Stop voice input');
+    expect(replyRegion().getAttribute('aria-live')).toBe('polite');
+    expect(el().querySelector('app-assistant-panel .budget')).toBeNull();
+  });
+
+  it('uses browser speech and 59 seconds when the status leaves speech out', () => {
+    assistant.nextStatus = of({ available: true, reason: null, budget: BUDGET });
+    create();
+
+    expect(mic()?.getAttribute('mode')).toBe('browser');
+    expect(mic()?.getAttribute('max-seconds')).toBe('59');
+  });
+
+  it('shows a quiet budget line when the budget warns', () => {
+    assistant.nextStatus = of({ ...AVAILABLE, budget: { used_usd: 4.5, cap_usd: 5, warning: true } });
+    create();
+
+    const line = el().querySelector('app-assistant-panel .budget')?.textContent ?? '';
+    expect(line).toContain('4.50');
+    expect(line).toContain('5.00');
+  });
+
+  it('sends utterance, assistant form, history and declined; applies changes; shows reply', () => {
+    assistant.draft.and.returnValue(
+      of(
+        reply({
+          changes: { nameLatin: 'Ahmed Samir', organization: 'Vodafone' },
+          reply: 'How close are you: strong, normal or weak?',
+          declined: ['phone'],
+        }),
+      ),
+    );
+    create();
+    setField('city', 'Cairo');
+    type('  This is Ahmed Samir, an engineer at Vodafone  ');
+
+    send();
+
+    expect(assistant.draft).toHaveBeenCalledTimes(1);
+    const request = lastRequest();
+    expect(request.utterance).toBe('This is Ahmed Samir, an engineer at Vodafone');
+    expect(request.form.city).toBe('Cairo');
+    expect(request.form.connectedToAdmin).toBeTrue();
+    expect('connectTo' in request.form).toBeFalse();
+    expect(request.history).toEqual([]);
+    expect(request.declined).toEqual([]);
+
+    const value = form().assistantValue();
+    expect(value.nameLatin).toBe('Ahmed Samir');
+    expect(value.organization).toBe('Vodafone');
+    expect(value.city).toBe('Cairo');
+    expect(replyRegion().textContent?.trim()).toBe('How close are you: strong, normal or weak?');
+    expect(replyRegion().getAttribute('dir')).toBe('auto');
+    expect(box().value).toBe('');
+  });
+
+  it('drops the default empty whatsapp row from the request', () => {
+    create();
+    expect(form().assistantValue().contacts).toEqual([{ kind: 'whatsapp', value: '' }]);
+    type('Sara');
+
+    send();
+
+    expect(lastRequest().form.contacts).toEqual([]);
+  });
+
+  it('on budget_exhausted shows the limit message and leaves the form untouched', () => {
+    assistant.draft.and.returnValue(
+      throwError(() => new ApiError('assistant_budget_exhausted', 'limit', 429)),
+    );
+    create();
+    setField('nameLatin', 'Sara');
+    const before = form().assistantValue();
+    type('She works at Vodafone');
+
+    send();
+
+    expect(panelAlert()).toBe(LIMIT_MESSAGE);
+    expect(form().assistantValue()).toEqual(before);
+    expect(form().assistantMarked().size).toBe(0);
+    expect(box().value).toBe('She works at Vodafone');
+    expect(replyRegion().textContent?.trim()).toBe('');
+  });
+
+  it('on unavailable the manual Save still works', async () => {
+    assistant.draft.and.returnValue(throwError(() => new ApiError('assistant_unavailable', 'down', 503)));
+    create();
+    type('Sara Ali');
+    send();
+    expect(panelAlert()).toBe("The assistant can't be reached right now. Try again in a moment.");
+
+    setField('nameLatin', 'Sara Ali');
+    (el().querySelector('mat-radio-button[value="weak"] input') as HTMLInputElement).click();
+    el().querySelector('form')?.dispatchEvent(new Event('submit'));
+    await fixture.whenStable();
+
+    expect(submitter).toHaveBeenCalledTimes(1);
+    expect(submitter.calls.mostRecent().args[0].nameLatin).toBe('Sara Ali');
+  });
+
+  it('shows a message for each error code, and a generic one for anything else', () => {
+    const cases: [string, string][] = [
+      ['assistant_failed', "Didn't catch that, try again."],
+      ['assistant_rate_limited', 'Too many requests. Wait a moment and try again.'],
+      ['assistant_not_configured', "The assistant isn't set up. You can fill the form by hand."],
+      ['network_error', 'Something went wrong with the assistant. Try again.'],
+    ];
+    create();
+    for (const [code, message] of cases) {
+      assistant.draft.and.returnValue(throwError(() => new ApiError(code, 'x', 500)));
+      type('Sara');
+      send();
+      expect(panelAlert()).withContext(code).toBe(message);
+    }
+  });
+
+  it('hides the mic when the widget reports unavailable; text + Send still work', () => {
+    create();
+    expect(mic()).not.toBeNull();
+
+    emit('unavailable', { reason: 'unsupported' });
+
+    expect(mic()).toBeNull();
+    type('Sara Ali');
+    expect(sendButton().disabled).toBeFalse();
+    send();
+    expect(assistant.draft).toHaveBeenCalledTimes(1);
+    expect(lastRequest().utterance).toBe('Sara Ali');
+  });
+
+  it('says so in one line when the microphone was refused', () => {
+    create();
+
+    emit('unavailable', { reason: 'denied' });
+
+    expect(mic()).toBeNull();
+    expect(el().querySelector('app-assistant-panel .mic-hint')?.textContent?.trim()).toBe(
+      'Microphone access was refused. You can type instead.',
+    );
+  });
+
+  it('interim and transcript fill the text box; typed text is kept before them', () => {
+    create();
+    emit('interim', { text: 'ده' });
+    expect(box().value).toBe('ده');
+    emit('interim', { text: 'ده أحمد' });
+    expect(box().value).toBe('ده أحمد');
+    emit('transcript', { text: 'ده أحمد سمير' });
+    expect(box().value).toBe('ده أحمد سمير');
+    expect(assistant.draft).not.toHaveBeenCalled();
+
+    type('Name:');
+    emit('interim', { text: 'Ahmed' });
+    expect(box().value).toBe('Name: Ahmed');
+    emit('transcript', { text: 'Ahmed Samir' });
+    expect(box().value).toBe('Name: Ahmed Samir');
+  });
+
+  it('server mode: an audio event is transcribed into the text box', () => {
+    assistant.nextStatus = of({ ...AVAILABLE, speech: { mode: 'server', language: null, max_seconds: 59 } });
+    assistant.transcribe.and.returnValue(of({ text: 'ده أحمد سمير', budget: BUDGET }));
+    create();
+    expect(mic()?.getAttribute('mode')).toBe('server');
+    expect(mic()?.hasAttribute('language')).toBeFalse();
+    const blob = new Blob(['x'], { type: 'audio/webm' });
+
+    emit('audio', { blob, mimeType: 'audio/webm', seconds: 3 });
+
+    expect(assistant.transcribe).toHaveBeenCalledOnceWith(blob);
+    expect(box().value).toBe('ده أحمد سمير');
+    expect(assistant.draft).not.toHaveBeenCalled();
+  });
+
+  it('server mode: a failed transcription says why and keeps the box', () => {
+    assistant.nextStatus = of({ ...AVAILABLE, speech: { mode: 'server', language: null, max_seconds: 59 } });
+    assistant.transcribe.and.returnValue(throwError(() => new ApiError('audio_too_long', 'long', 413)));
+    create();
+    type('Name:');
+
+    emit('audio', { blob: new Blob(['x']), mimeType: 'audio/webm', seconds: 70 });
+
+    expect(panelAlert()).toBe('That recording is too long. Try a shorter one.');
+    expect(box().value).toBe('Name:');
+  });
+
+  it('keeps the last 10 turns and the declined set across sends', () => {
+    let n = 0;
+    assistant.draft.and.callFake(() => {
+      n += 1;
+      const declined = n === 1 ? ['phone', 'not-declinable'] : n === 2 ? ['skills', 'phone'] : ['skills'];
+      return of(reply({ reply: `reply ${n}`, declined }));
+    });
+    create();
+
+    type('turn 1');
+    send();
+    type('turn 2');
+    send();
+    expect(lastRequest().history).toEqual([{ utterance: 'turn 1', reply: 'reply 1' }]);
+    expect(lastRequest().declined).toEqual(['phone']);
+
+    for (let i = 3; i <= 12; i++) {
+      type(`turn ${i}`);
+      send();
+    }
+
+    const request = lastRequest();
+    expect(request.history.length).toBe(10);
+    expect(request.history[0]).toEqual({ utterance: 'turn 2', reply: 'reply 2' });
+    expect(request.history[9]).toEqual({ utterance: 'turn 11', reply: 'reply 11' });
+    expect(request.declined).toEqual(['skills']);
+  });
+
+  it('Send is disabled for an empty box and while busy', () => {
+    const pending = new Subject<PersonDraftResponse>();
+    assistant.draft.and.returnValue(pending);
+    create();
+    expect(sendButton().disabled).toBeTrue();
+    type('   ');
+    expect(sendButton().disabled).toBeTrue();
+
+    type('Sara');
+    expect(sendButton().disabled).toBeFalse();
+    send();
+
+    expect(sendButton().disabled).toBeTrue();
+    expect(sendButton().getAttribute('aria-busy')).toBe('true');
+    expect(sendButton().textContent?.trim()).toBe('Sending…');
+    const name = el().querySelector('[formcontrolname="nameLatin"]') as HTMLInputElement;
+    expect(name.disabled).toBeFalse();
+    send();
+    expect(assistant.draft).toHaveBeenCalledTimes(1);
+
+    pending.next(reply({ reply: 'Got it.' }));
+    pending.complete();
+    fixture.detectChanges();
+    expect(replyRegion().textContent?.trim()).toBe('Got it.');
+    type('more');
+    expect(sendButton().disabled).toBeFalse();
+  });
+
+  it('Send is disabled with a notice while the form is locked to a failed create', async () => {
+    submitter.and.returnValue(throwError(() => new ApiError('network_error', 'offline', 0)));
+    create();
+    setField('nameLatin', 'Sara');
+    (el().querySelector('mat-radio-button[value="weak"] input') as HTMLInputElement).click();
+    el().querySelector('form')?.dispatchEvent(new Event('submit'));
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(form().assistantBlocked()).toBeTrue();
+
+    type('She works at Vodafone');
+
+    expect(sendButton().disabled).toBeTrue();
+    expect(el().querySelector('app-assistant-panel .blocked')?.textContent?.trim()).toBe(
+      'The form is waiting for Retry or Start over.',
+    );
+  });
+
+  it('a reply the form refused is not shown and not kept in the history', () => {
+    assistant.draft.and.returnValue(of(reply({ changes: { city: 'Cairo' }, reply: 'Which city?' })));
+    create();
+    const apply = spyOn(form(), 'applyAssistantChanges').and.returnValue(false);
+    type('He lives in Cairo');
+
+    send();
+
+    expect(apply).toHaveBeenCalledTimes(1);
+    expect(replyRegion().textContent?.trim()).toBe('');
+    expect(panelAlert()).toBe('Nothing was changed: the form is waiting for Retry or Start over.');
+    expect(box().value).toBe('He lives in Cairo');
+
+    apply.and.callThrough();
+    send();
+    expect(lastRequest().history).toEqual([]);
+  });
+
+  it('never sends by itself when speech ends', () => {
+    assistant.nextStatus = of({ ...AVAILABLE, speech: { mode: 'server', language: null, max_seconds: 59 } });
+    assistant.transcribe.and.returnValue(of({ text: 'Sara', budget: BUDGET }));
+    create();
+    emit('transcript', { text: 'Sara Ali' });
+    emit('audio', { blob: new Blob(['x']), mimeType: 'audio/webm', seconds: 1 });
+
+    expect(assistant.draft).not.toHaveBeenCalled();
+  });
+});

@@ -1,3 +1,5 @@
+import type { Signal } from '@angular/core';
+
 import type { PersonFormValue } from '../person-form.model';
 
 /** Gateway spend, as the API reports it after a call. */
@@ -45,6 +47,20 @@ export interface AssistantTurn {
 
 /** The tier names the admin may answer "don't know" to. */
 export type DeclinableField = 'profession' | 'skills' | 'phone';
+export const DECLINABLE_FIELDS: readonly DeclinableField[] = ['profession', 'skills', 'phone'];
+
+/**
+ * What the assistant panel needs from the form it fills (the person form implements it). The
+ * panel depends on this, not on the form component, so neither imports the other.
+ */
+export interface AssistantFormHost {
+  /** The form as it stands, blank rows included. */
+  assistantValue(): PersonFormValue;
+  /** Applies a turn's changes; false (nothing applied) while `assistantBlocked()`. */
+  applyAssistantChanges(changes: AssistantChanges, newSkills: readonly string[]): boolean;
+  /** The form may not be changed now (a save in flight or done, or a locked create). */
+  readonly assistantBlocked: Signal<boolean>;
+}
 
 export interface PersonDraftRequest {
   utterance: string;

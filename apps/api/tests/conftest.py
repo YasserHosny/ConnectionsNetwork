@@ -36,12 +36,19 @@ TEST_ENV: dict[str, str] = {
 for _key, _value in TEST_ENV.items():
     os.environ.setdefault(_key, _value)
 
+# The assistant stays off unless a test turns it on, whatever the developer's shell exports.
+ASSISTANT_ENV = ("AG_GATEWAY_URL", "AG_GATEWAY_KEY")
+for _key in ASSISTANT_ENV:
+    os.environ.pop(_key, None)
+
 
 @pytest.fixture(autouse=True)
 def _test_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     """Re-assert the environment per test, so one test cannot leak config into the next."""
     for key, value in TEST_ENV.items():
         monkeypatch.setenv(key, value)
+    for key in ASSISTANT_ENV:
+        monkeypatch.delenv(key, raising=False)
 
 
 @pytest.fixture(autouse=True)

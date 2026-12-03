@@ -60,3 +60,20 @@ def test_jwt_secret_is_a_secret(monkeypatch: pytest.MonkeyPatch) -> None:
 
     assert settings.supabase_jwt_secret is not None
     assert "test-secret-value" not in repr(settings)
+
+
+def test_assistant_is_off_unless_url_and_key_are_both_set(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("AG_GATEWAY_URL", raising=False)
+    monkeypatch.delenv("AG_GATEWAY_KEY", raising=False)
+    assert Settings().assistant_configured is False
+
+    monkeypatch.setenv("AG_GATEWAY_URL", "http://127.0.0.1:8100")
+    assert Settings().assistant_configured is False
+
+    monkeypatch.setenv("AG_GATEWAY_KEY", "a-key")
+    settings = Settings()
+    assert settings.assistant_configured is True
+    assert settings.assistant_gateway_key is not None
+    assert "a-key" not in repr(settings)

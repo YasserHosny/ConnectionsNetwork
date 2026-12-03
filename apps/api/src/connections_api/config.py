@@ -39,6 +39,15 @@ class Settings(BaseSettings):
 
     web_public_url: str = Field(validation_alias="WEB_PUBLIC_URL")
 
+    # The Assistant Gateway (voice add). Both optional: with either unset the assistant is off,
+    # and its endpoints answer "not configured". The key is this app's raw gateway bearer key.
+    assistant_gateway_url: str | None = Field(default=None, validation_alias="AG_GATEWAY_URL")
+    assistant_gateway_key: SecretStr | None = Field(default=None, validation_alias="AG_GATEWAY_KEY")
+
+    @property
+    def assistant_configured(self) -> bool:
+        return bool(self.assistant_gateway_url) and self.assistant_gateway_key is not None
+
     @field_validator("api_cors_origins", mode="before")
     @classmethod
     def parse_cors_origins(cls, value: object) -> tuple[str, ...] | object:

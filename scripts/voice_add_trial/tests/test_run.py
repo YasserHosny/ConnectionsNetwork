@@ -37,7 +37,7 @@ from scripts.voice_add_trial.run import (
     round_up_cents,
 )
 
-TRIAL_KEY = "ag-trial-test-key-5c3e1f0d9b"
+TRIAL_KEY = "trial-key-not-real"
 GATEWAY = "http://127.0.0.1:8100"
 GOOD_OUTPUT = {"changes": {}, "reply": "تمام.", "declined": []}
 SPEECH_TEXT = "ضيف كريم سمير"

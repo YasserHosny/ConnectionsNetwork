@@ -108,9 +108,12 @@ class SpeechConfig(_Model):
         return self
 
 
+Effort = Literal["low", "medium", "high", "xhigh", "max"]
+
+
 class UseCaseConfig(_Model):
     model: str = Field(min_length=1)
-    effort: Literal["low", "medium", "high", "xhigh", "max"] | None = None
+    effort: Effort | None = None
     max_output_tokens: int = Field(ge=1, le=64000)
     max_input_chars: int = Field(default=20000, ge=1)
     cap_usd: Money | None = None

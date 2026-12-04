@@ -28,6 +28,8 @@ dependencies = [
 dev = [
     "pytest==8.3.4",
     "ruff",
+    # scripts/voice_add_trial reads its cases from YAML.
+    "pyyaml>=6,<7",
 ]
 
 [tool.uv]

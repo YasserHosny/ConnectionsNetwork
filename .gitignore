@@ -33,3 +33,7 @@ test-results/
 # Editor / OS
 .DS_Store
 *.swp
+
+# Voice-add trial: the owner's voice recordings and run output stay on their machine.
+scripts/voice_add_trial/recordings/
+scripts/voice_add_trial/out/

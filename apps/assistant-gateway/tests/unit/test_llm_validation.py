@@ -131,3 +131,12 @@ def test_invalid_bodies_are_422(
     assert r.status_code == 422
     assert r.json()["code"] == "validation.invalid_request"
     assert fake.calls == []
+
+
+def test_unknown_effort_is_422(
+    no_db_client: TestClient, auth: dict[str, str], fake: FakeLlm
+) -> None:
+    r = post(no_db_client, auth, use_case="trial", model="claude-sonnet-5-5", effort="huge")
+    assert r.status_code == 422
+    assert r.json()["code"] == "validation.invalid_request"
+    assert fake.calls == []

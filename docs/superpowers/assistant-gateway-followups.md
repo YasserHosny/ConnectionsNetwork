@@ -157,3 +157,91 @@ Also decided during the build:
 **Known limit**
 - A WAV file whose header lies about its sample rate measures short. The provider reads the same
   header, so it would hear the audio sped up.
+
+## 3. Voice-add model trial (spec Part C)
+
+Plan: `docs/superpowers/plans/2026-11-28-voice-add-trial.md`. Owner guide:
+`scripts/voice_add_trial/README.md`. The real run (Task 10) is the owner's, because it spends
+money and uses the owner's voice.
+
+### Decisions made on the owner's behalf
+
+- **T1, local test databases.** Local runs use dedicated test databases: port 54339 for the
+  gateway and 54349 for `apps/api`. Trial code is linted with `apps/api`'s ruff rules. Cost if
+  wrong: none.
+- **T2, prompt never guesses.**
+  - Seniority and `availableFor` are set only when they are said outright. A job, a trade or a
+    workplace never sets them.
+  - `offers_service` needs a service business, so making or selling goods doesn't count.
+  - A title that names a role sets that role: مدير gives manager, and "صاحب شركة/محل" gives owner.
+    "صاحبي" and "صاحب القرار" are not ownership.
+  - Praise never sets a skill level.
+  - An utterance with no information changes nothing, including `declined`.
+  - A manual trade or an activity counts as a stated skill. Any other profession is not a skill.
+  - Titles such as عم, حاج and أستاذ are dropped from names.
+  - Cost if wrong: one prompt edit and a re-run.
+- **T3, case expectations.**
+  - Case 14's strength passes when it is "strong", or when it is left empty and the reply asks
+    for it (`or_ask`).
+  - These fields are `any`: case 6 `connectionNote`, case 5 organization and skills, and case 15
+    organization and profession. A fill that follows the prompt's rules is plausible for each.
+  - `declined` is graded as an exact set. When nothing was or should be declined, declining
+    anything counts as invented (it would suppress a later question).
+  - Cost if wrong: those fields go unchecked in those cases.
+- **T4, accuracy.** Field accuracy counts only fields that should hold a value. Fields expected to
+  stay empty are graded through `invented`, which must be 0. Otherwise a model that does nothing
+  scored 83%. The name counts as one required item. Cost if wrong: none.
+- **T5, what counts as asking.** A reply asks for a field only in a sentence ending in "؟" or "?".
+  The keywords are Egyptian Arabic and English, and loose ones such as "تعرف" and "contact" are not
+  used. Cost if wrong: a model that asks without a question mark loses `reply_ok`.
+- **T6, the runner.**
+  - Billed failures are tagged as model failures: `provider_bad_output`, `provider_refused` and
+    the new `provider_truncated`. They count as failed turns.
+  - Total spend comes from the gateway's usage ledger.
+  - The plan shows both the worst case and a rough expected cost.
+  - It refuses to overwrite paid results without `--overwrite`.
+  - A `--yes` run owns its output directory through `<out>/.run.lock` (created exclusively, with
+    the pid and start time, removed when the run ends). A second run or a regrade on that directory
+    refuses; a stale lock is cleared by hand. Each checkpoint goes through its own temporary file.
+  - A grading exception never loses a paid answer: the row keeps its draft, records the
+    exception's class name as `grade_error`, and counts as a model failure.
+  - The preflight prices speech at `--speech-price` (default the 0.006 placeholder). The gateway
+    bills at its YAML rate; the guide says to set both to the same value.
+  - It stops after repeated identical infrastructure errors.
+  - Settings run cheapest first.
+  - Cost if wrong: an extra flag.
+- **T7, what makes a setting ineligible.** A setting can't be picked if it has infrastructure
+  errors or turns that never ran. No pick is made from browser transcripts unless every case with
+  graded items has one.
+  - Turns not run are counted against the plan that `results.json` records (`planned_sources`,
+    `planned_browser_cases`, `case_ids`). Only a run that planned no browser extraction is picked
+    on written text. A planned setting and source with no rows shows "planned but not run — re-run".
+  - A graded case added to `cases.yaml` after the run is unmeasured. `regrade` names it, and it
+    counts as a turn not run for every setting.
+  - A passing setting is held (no pick) while a cheaper setting is incomplete: a lower measured
+    cost, or earlier in matrix order when it has none. Incomplete dearer settings don't hold it.
+    This applies on browser rows and to the written-only pick.
+  - While browser rows are incomplete and nothing passes, the reason leads with the re-run.
+    Server-speech advice needs a complete browser comparison that fails on quality.
+  - Cost if wrong: a re-run, or re-recording a few cases.
+- **T8, regrading.** `results.json` keeps each parsed answer. It is gitignored and stays local, so
+  `regrade` and `report` can recompute the grades and the report for free after any grader or
+  expectation change. Cost if wrong: none.
+- **T9, longer answers in the trial.** The trial's `eval` output cap is 4000 tokens, because
+  thinking shares the cap. Production `person_add` stays at 2000 until the trial shows the real
+  maximum. The gateway now returns `provider_truncated` for an answer cut off at the cap. Cost if
+  wrong: a higher worst-case estimate.
+
+### Open follow-ups
+
+- **Part B handling of `provider_truncated`:** Part B must treat it like `provider_bad_output`.
+- **Part B hardening of `parse_draft`:** cap the length of `dropped` names, cap list lengths and
+  dedupe industries and `availableFor`, and reject NUL.
+- **Grader: lost strength-ask credit.** It no longer credits "تعرفه كويس؟" or "بتعرفه قد إيه؟", or
+  "قريب" with a و in front.
+- **Report clarity:**
+  - The usage total is month to date.
+  - A failing row can print a rounded 90.0%.
+- **Recording page:**
+  - A Redo whose speech fails keeps the old transcript next to the new audio, with a notice.
+  - The `beforeunload` prompt still shows after saving.

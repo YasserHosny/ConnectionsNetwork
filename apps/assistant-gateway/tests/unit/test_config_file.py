@@ -21,8 +21,8 @@ HASH_B = "b" * 64
 ENV: dict[str, str] = {"AG_CONNECTIONS_KEY_HASH": HASH_A, "AG_TRIAL_KEY_HASH": HASH_B}
 
 FAKE_ENV: dict[str, str] = {
-    "AG_CONNECTIONS_KEY_HASH": "0123456789abcdef" * 4,
-    "AG_TRIAL_KEY_HASH": "fedcba9876543210" * 4,
+    "AG_CONNECTIONS_KEY_HASH": "c" * 64,
+    "AG_TRIAL_KEY_HASH": "d" * 64,
 }
 
 BASE: dict[str, Any] = {

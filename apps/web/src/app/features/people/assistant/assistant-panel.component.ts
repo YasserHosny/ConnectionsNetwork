@@ -32,9 +32,8 @@ import {
 } from './assistant.model';
 import { AssistantService } from './assistant.service';
 
-/** The API's limits on what one turn may carry. */
+/** The API's limits on what one turn may carry (the reply arrives within its own limit). */
 const MAX_UTTERANCE = 2000;
-const MAX_REPLY = 500;
 const MAX_TURNS = 10;
 /** The gateway's 60 s audio limit, less one (its length check rounds up). */
 const DEFAULT_MAX_SECONDS = 59;
@@ -47,6 +46,7 @@ const ERROR_KEYS: Readonly<Record<string, string>> = {
   assistant_unavailable: 'person.assistant.errors.unavailable',
   assistant_failed: 'person.assistant.errors.failed',
   assistant_rate_limited: 'person.assistant.errors.rateLimited',
+  'rate_limit.exceeded': 'person.assistant.errors.rateLimited',
   assistant_not_configured: 'person.assistant.errors.notConfigured',
   assistant_input_too_large: 'person.assistant.errors.inputTooLarge',
   audio_too_long: 'person.assistant.errors.audioTooLong',
@@ -59,16 +59,25 @@ const NOT_APPLIED_KEY = 'person.assistant.notApplied';
 const isDeclinable = (field: string): field is DeclinableField =>
   (DECLINABLE_FIELDS as readonly string[]).includes(field);
 
+/**
+ * `text` cut to `max` characters as the API counts them (code points), never inside one: half an
+ * emoji is a lone surrogate, which the API rejects.
+ */
+function cut(text: string, max: number): string {
+  const chars = Array.from(text);
+  return chars.length > max ? chars.slice(0, max).join('') : text;
+}
+
 /** `base` then `text`, with one space between: what was typed before speaking is kept. */
 function joinText(base: string, text: string): string {
   const kept = base.trimEnd();
-  return (kept ? `${kept} ${text}` : text).slice(0, MAX_UTTERANCE);
+  return cut(kept ? `${kept} ${text}` : text, MAX_UTTERANCE);
 }
 
 /** `base` then `part` as is (it carries its own leading space), never two spaces at the seam. */
 function appendText(base: string, part: string): string {
   const joined = base === '' || /\s$/.test(base) ? base + part.trimStart() : base + part;
-  return joined.slice(0, MAX_UTTERANCE);
+  return cut(joined, MAX_UTTERANCE);
 }
 
 function commonPrefixLength(a: string, b: string): number {
@@ -77,9 +86,17 @@ function commonPrefixLength(a: string, b: string): number {
   return i;
 }
 
-/** `text` without the `sent` it starts with; null when it no longer starts with it. */
+/**
+ * `text` without the `sent` words it starts with: '' when it is just them, the rest when they are
+ * followed by a space or line break. Null otherwise: a box edited into something else (a
+ * correction such as "Sara" to "Sarah") is not the sent words plus more.
+ */
 function withoutSent(text: string, sent: string): string | null {
-  return text.startsWith(sent) ? text.slice(sent.length).trimStart() : null;
+  const words = sent.trimEnd();
+  if (text.trimEnd() === words) return '';
+  if (!text.startsWith(words)) return null;
+  const rest = text.slice(words.length);
+  return /^\s/.test(rest) ? rest.trimStart() : null;
 }
 
 /**
@@ -277,6 +294,14 @@ export class AssistantPanelComponent implements OnInit {
   private declined: DeclinableField[] = [];
   /** Bumped when the form is reset: an answer to a turn sent before that is dropped. */
   private conversation = 0;
+  /**
+   * Server transcriptions enter the box in the order they were recorded, whichever comes back
+   * first: each recording takes the next number, and a result waits in `transcribed` until those
+   * before it are in (a failed one counts as in, with no text).
+   */
+  private recordings = 0;
+  private nextToAdd = 0;
+  private readonly transcribed = new Map<number, string>();
 
   constructor() {
     // Follow the widget's state (it mirrors it in `data-state`): listening or recording, and
@@ -342,6 +367,7 @@ export class AssistantPanelComponent implements OnInit {
   /** Server mode: the recording goes to the API, and its text after what is in the box then. */
   protected onAudio(event: Event): void {
     const { blob } = (event as CustomEvent<{ blob: Blob }>).detail;
+    const recording = this.recordings++;
     this.transcribing.update((n) => n + 1);
     this.errorKey.set(null);
     this.service
@@ -351,13 +377,24 @@ export class AssistantPanelComponent implements OnInit {
         next: (result) => {
           this.transcribing.update((n) => n - 1);
           this.budget.set(result.budget);
-          if (result.text.trim()) this.text.set(joinText(this.text(), result.text.trim()));
+          this.addTranscribed(recording, result.text.trim());
         },
         error: (failure: unknown) => {
           this.transcribing.update((n) => n - 1);
           this.fail(failure);
+          this.addTranscribed(recording, '');
         },
       });
+  }
+
+  /** The recording's text, then any later ones that came back first, each after the box. */
+  private addTranscribed(recording: number, text: string): void {
+    this.transcribed.set(recording, text);
+    while (this.transcribed.has(this.nextToAdd)) {
+      const next = this.transcribed.get(this.nextToAdd)!;
+      this.transcribed.delete(this.nextToAdd++);
+      if (next) this.text.set(joinText(this.text(), next));
+    }
   }
 
   protected onMicUnavailable(event: Event): void {
@@ -370,7 +407,7 @@ export class AssistantPanelComponent implements OnInit {
     if (!this.canSend()) return;
     const form = this.form();
     const sent = this.text();
-    const utterance = sent.trim().slice(0, MAX_UTTERANCE);
+    const utterance = cut(sent.trim(), MAX_UTTERANCE);
     // The form as sent: the answer is applied against it, so edits made meanwhile are kept.
     const sentForm = form.assistantValue();
     const request: PersonDraftRequest = {
@@ -397,7 +434,9 @@ export class AssistantPanelComponent implements OnInit {
             this.errorKey.set(NOT_APPLIED_KEY);
             return;
           }
-          const reply = response.reply.slice(0, MAX_REPLY);
+          // As the API returned it: it is within the API's limit, and a cut here could split a
+          // character and make every later turn that sends it back fail.
+          const reply = response.reply;
           // A blank reply (filler answered with nothing) is not a turn worth sending back.
           if (reply.trim()) this.history = [...this.history, { utterance, reply }].slice(-MAX_TURNS);
           this.declined = response.declined.filter(isDeclinable);

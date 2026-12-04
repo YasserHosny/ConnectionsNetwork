@@ -1076,6 +1076,38 @@ describe('PersonFormComponent', () => {
       expect(marked()).toEqual(['city']);
     });
 
+    it('skips strength and the connection note when Connected to changed since the turn was sent', () => {
+      create();
+      const sent = form().assistantValue();
+      form()['form'].controls.connectTo.setValue({ id: 'p-1', name: 'Ali' });
+
+      const applied = form().applyAssistantChanges(
+        { strength: 'strong', connectionNote: 'college friend', city: 'Cairo' },
+        [],
+        sent,
+      );
+      fixture.detectChanges();
+
+      expect(applied).toBeTrue();
+      expect(form().assistantValue().strength).toBeNull();
+      expect(form().assistantValue().connectionNote).toBe('');
+      expect(form().assistantValue().city).toBe('Cairo');
+      expect(marked()).toEqual(['city']);
+    });
+
+    it('never applies a strength while connected to someone other than the admin', () => {
+      create();
+      form()['form'].controls.connectTo.setValue({ id: 'p-1', name: 'Ali' });
+      const sent = form().assistantValue();
+
+      form().applyAssistantChanges({ strength: 'strong', connectionNote: 'neighbours' }, [], sent);
+      apply({ strength: 'weak' });
+
+      expect(form().assistantValue().strength).toBeNull();
+      expect(form().assistantValue().connectionNote).toBe('neighbours');
+      expect(marked()).toEqual(['connectionNote']);
+    });
+
     it('returns true when applied', () => {
       create();
 

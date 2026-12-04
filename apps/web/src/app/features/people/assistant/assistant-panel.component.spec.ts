@@ -30,6 +30,9 @@ const AVAILABLE: AssistantStatus = {
 };
 const LIMIT_MESSAGE = "The assistant has reached this month's limit. You can still fill the form by hand.";
 
+/** No lone surrogate (the API rejects one in any string). */
+const wellFormed = (text: string): boolean => !/\p{Cs}/u.test(text);
+
 function reply(overrides: Partial<PersonDraftResponse> = {}): PersonDraftResponse {
   return { changes: {}, reply: 'Noted.', declined: [], new_skills: [], budget: BUDGET, ...overrides };
 }
@@ -698,5 +701,139 @@ describe('AssistantPanelComponent', () => {
     expect(value.contacts).toEqual([{ kind: 'whatsapp', value: 'sara@example.com' }]);
     expect([...form().assistantMarked()]).toEqual(['nameLatin']);
     expect(el().querySelector('app-tag-input .chip-new')).toBeNull();
+  });
+
+  it('a strength answered for the admin is not applied after Connected to changes meanwhile', () => {
+    const pending = new Subject<PersonDraftResponse>();
+    assistant.draft.and.returnValue(pending);
+    create();
+    type('Sara, a close friend from college');
+    send();
+    expect(lastRequest().form.connectedToAdmin).toBeTrue();
+
+    form()['form'].controls.connectTo.setValue({ id: 'p-1', name: 'Ali' });
+    pending.next(
+      reply({ changes: { nameLatin: 'Sara', strength: 'strong', connectionNote: 'college friend' } }),
+    );
+    fixture.detectChanges();
+
+    const value = form().assistantValue();
+    expect(value.nameLatin).toBe('Sara');
+    expect(value.strength).toBeNull();
+    expect(value.connectionNote).toBe('');
+    expect([...form().assistantMarked()]).toEqual(['nameLatin']);
+  });
+
+  it('on success a correction of the sent words is left alone', () => {
+    const pending = new Subject<PersonDraftResponse>();
+    assistant.draft.and.returnValue(pending);
+    create();
+    type('Sara');
+    send();
+
+    type('Sarah');
+    pending.next(reply());
+    fixture.detectChanges();
+
+    expect(box().value).toBe('Sarah');
+  });
+
+  it('on success the sent words leave the box with only trailing space after them, or a separator', () => {
+    const pending = new Subject<PersonDraftResponse>();
+    assistant.draft.and.callFake(() => pending);
+    create();
+    type('Sara');
+    send();
+    type('Sara  ');
+    pending.next(reply());
+    fixture.detectChanges();
+    expect(box().value).toBe('');
+
+    type('Omar ');
+    send();
+    type('Omar and more');
+    pending.next(reply());
+    fixture.detectChanges();
+    expect(box().value).toBe('and more');
+  });
+
+  it('keeps a 500-character reply whole, even when it ends in an emoji', () => {
+    const long = 'a'.repeat(499) + '😀';
+    let n = 0;
+    assistant.draft.and.callFake(() => of(reply({ reply: (n += 1) === 1 ? long : 'Noted.' })));
+    create();
+    type('turn 1');
+    send();
+    expect(replyRegion().textContent).toBe(long);
+
+    type('turn 2');
+    send();
+
+    const kept = lastRequest().history[0].reply;
+    expect(kept).toBe(long);
+    expect(wellFormed(kept)).toBeTrue();
+  });
+
+  it('cuts a too-long utterance at a whole character', () => {
+    create();
+    type('a'.repeat(1999) + '😀😀');
+
+    send();
+
+    const { utterance } = lastRequest();
+    expect(wellFormed(utterance)).toBeTrue();
+    expect(Array.from(utterance).length).toBe(2000);
+    expect(utterance.endsWith('😀')).toBeTrue();
+  });
+
+  it('server mode: transcriptions enter the box in recording order, whichever comes back first', () => {
+    assistant.nextStatus = of({ ...AVAILABLE, speech: { mode: 'server', language: null, max_seconds: 59 } });
+    const first = new Subject<TranscribeResponse>();
+    const second = new Subject<TranscribeResponse>();
+    assistant.transcribe.and.returnValues(first, second);
+    create();
+
+    emit('audio', { blob: new Blob(['1']), mimeType: 'audio/webm', seconds: 1 });
+    emit('audio', { blob: new Blob(['2']), mimeType: 'audio/webm', seconds: 1 });
+    second.next({ text: 'Actually, Cairo', budget: BUDGET });
+    fixture.detectChanges();
+    expect(box().value).toBe('');
+
+    first.next({ text: 'She lives in Giza', budget: BUDGET });
+    fixture.detectChanges();
+    expect(box().value).toBe('She lives in Giza Actually, Cairo');
+    expect(sendButton().disabled).toBeFalse();
+  });
+
+  it('server mode: a failed earlier transcription lets the later ones in', () => {
+    assistant.nextStatus = of({ ...AVAILABLE, speech: { mode: 'server', language: null, max_seconds: 59 } });
+    const first = new Subject<TranscribeResponse>();
+    const second = new Subject<TranscribeResponse>();
+    const third = new Subject<TranscribeResponse>();
+    assistant.transcribe.and.returnValues(first, second, third);
+    create();
+
+    emit('audio', { blob: new Blob(['1']), mimeType: 'audio/webm', seconds: 1 });
+    emit('audio', { blob: new Blob(['2']), mimeType: 'audio/webm', seconds: 1 });
+    emit('audio', { blob: new Blob(['3']), mimeType: 'audio/webm', seconds: 1 });
+    third.next({ text: 'Cairo', budget: BUDGET });
+    second.next({ text: 'Sara', budget: BUDGET });
+    fixture.detectChanges();
+    expect(box().value).toBe('');
+
+    first.error(new ApiError('unsupported_audio', 'x', 415));
+    fixture.detectChanges();
+    expect(box().value).toBe('Sara Cairo');
+    expect(panelAlert()).not.toBe('');
+  });
+
+  it('shows the rate-limit message for the API rate limit too', () => {
+    assistant.draft.and.returnValue(throwError(() => new ApiError('rate_limit.exceeded', 'x', 429)));
+    create();
+    type('Sara');
+
+    send();
+
+    expect(panelAlert()).toBe('Too many requests. Wait a moment and try again.');
   });
 });

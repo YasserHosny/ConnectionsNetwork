@@ -91,6 +91,8 @@ const ASSISTANT_FIELDS = (Object.keys(emptyPersonFormValue()) as (keyof PersonFo
 );
 /** Shown above "More details"; a change to any other field opens it, so its marker can be seen. */
 const ALWAYS_SHOWN: ReadonlySet<AssistantField> = new Set(['nameAr', 'nameLatin', 'strength', 'contacts']);
+/** Fields that describe the connection to `connectTo`, not the person: an answer about another target misses. */
+const CONNECTION_FIELDS: ReadonlySet<AssistantField> = new Set(['strength', 'connectionNote']);
 
 const toSkillTags = (skills: readonly SkillInput[]): TagValue[] =>
   skills.map((s) => ({ label: s.label, category: s.category, level: s.level ?? null }));
@@ -788,7 +790,10 @@ export class PersonFormComponent implements OnInit, AssistantFormHost {
    *
    * `sent` is the form as it was when the turn was sent. The admin may keep typing while the
    * assistant answers: a field whose value is no longer what was sent keeps the admin's edit, and
-   * only the fields left as they were take the answer.
+   * only the fields left as they were take the answer. When "Connected to" changed meanwhile, the
+   * answer described the old connection, so its strength and connection note are not applied. A
+   * strength is never applied while the person is connected to someone other than the admin (the
+   * API drops it too).
    *
    * Returns false, changing nothing, while `assistantBlocked()`; true once applied.
    */
@@ -801,11 +806,16 @@ export class PersonFormComponent implements OnInit, AssistantFormHost {
     const now = this.currentValue();
     const editedSinceSent = (field: AssistantField): boolean =>
       sent !== undefined && JSON.stringify(now[field]) !== JSON.stringify(sent[field]);
+    const targetChanged = sent !== undefined && JSON.stringify(now.connectTo) !== JSON.stringify(sent.connectTo);
+    const skipped = (field: AssistantField): boolean =>
+      editedSinceSent(field) ||
+      (targetChanged && CONNECTION_FIELDS.has(field)) ||
+      (field === 'strength' && now.connectTo !== null);
     const changed: AssistantField[] = [];
     this.assistantPatching = true;
     try {
       for (const field of ASSISTANT_FIELDS) {
-        if (changes[field] === undefined || editedSinceSent(field)) continue;
+        if (changes[field] === undefined || skipped(field)) continue;
         const next = toControlValue(field, given(field));
         if (JSON.stringify(next) === JSON.stringify(current[field])) continue;
         if (field === 'socialLinks') this.setSocialLinks(given('socialLinks'));

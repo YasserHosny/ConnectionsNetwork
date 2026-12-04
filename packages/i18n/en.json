@@ -82,7 +82,35 @@
         "phone": "Phone number",
         "email": "Email address"
       },
-      "kind": "Type"
+      "kind": "Type",
+      "assistantMark": "Changed by the assistant",
+      "assistantMarkLabel": "Changed by the assistant. Editing this field removes this mark."
+    },
+    "assistant": {
+      "title": "Assistant",
+      "boxLabel": "Tell the assistant about this person",
+      "send": "Send",
+      "sending": "Sending…",
+      "transcribing": "Transcribing…",
+      "micStart": "Start voice input",
+      "micStop": "Stop voice input",
+      "micUnavailable": "Voice input unavailable",
+      "micDenied": "Microphone access was refused. You can type instead.",
+      "budgetWarning": "Assistant spending this month: {{used}} of {{cap}} US dollars.",
+      "blocked": "The form is waiting for you to press Try again or Start over.",
+      "notApplied": "Nothing was changed: the form is waiting for you to press Try again or Start over.",
+      "errors": {
+        "budgetExhausted": "The assistant has reached this month's limit. You can still fill the form by hand.",
+        "unavailable": "The assistant can't be reached right now. Try again in a moment.",
+        "failed": "Didn't catch that, try again.",
+        "rateLimited": "Too many requests. Wait a moment and try again.",
+        "notConfigured": "The assistant isn't set up. You can fill the form by hand.",
+        "inputTooLarge": "That conversation got too long for the assistant. You can fill the rest of the form by hand.",
+        "audioTooLong": "That recording is too long. Try a shorter one.",
+        "audioTooLarge": "That recording is too large. Try a shorter one.",
+        "unsupportedAudio": "That recording's format isn't supported. You can type instead.",
+        "generic": "Something went wrong with the assistant. Try again."
+      }
     },
     "strength": {
       "label": "Connection strength",
@@ -147,7 +175,8 @@
       "categoryPlaceholder": "Choose a category",
       "categoryRequired": "Choose a category for this skill.",
       "pendingNotAdded": "Choose a category for {{label}} and add it, or clear the text, before saving.",
-      "remove": "Remove {{label}}"
+      "remove": "Remove {{label}}",
+      "new": "(new)"
     },
     "duplicates": {
       "title": "This person may already exist",

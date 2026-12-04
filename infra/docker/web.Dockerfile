@@ -14,6 +14,9 @@ RUN pnpm install --ignore-workspace --frozen-lockfile --config.strict-dep-builds
 # packages/ sits next to apps/web/: tsconfig paths reach ../../packages/domain-types and
 # ../../packages/i18n (the catalogues are bundled into the app from there).
 COPY packages/ /app/packages/
+# The voice-capture widget is imported from its TypeScript source (tsconfig path
+# @assistant-gateway/voice-capture), which sits two levels up from apps/web/ as well.
+COPY apps/assistant-gateway/web/src/ /app/apps/assistant-gateway/web/src/
 COPY apps/web/ ./
 RUN pnpm exec ng build
 
@@ -25,6 +28,7 @@ ARG BUILD_SHA=dev
 COPY --from=build /app/apps/web/dist/web/browser /usr/share/nginx/html
 COPY infra/nginx/nginx.conf /etc/nginx/templates/default.conf.template
 COPY infra/nginx/security-headers.inc /etc/nginx/templates/security-headers.inc.template
+COPY infra/nginx/api-proxy.inc /etc/nginx/templates/api-proxy.inc.template
 COPY infra/nginx/entrypoint.sh /usr/local/bin/web-entrypoint.sh
 
 # The committed runtime-config.json is a local-development placeholder; the entrypoint writes

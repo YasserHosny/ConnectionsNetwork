@@ -9,12 +9,18 @@ from pydantic import BaseModel
 from connections_api import db
 from connections_api.config import Settings, get_settings
 from connections_api.errors import register_exception_handlers
+from connections_api.modules.assistant.router import router as assistant_router
 from connections_api.modules.duplicates.router import router as duplicates_router
 from connections_api.modules.export.router import router as export_router
 from connections_api.modules.links.router import router as links_router
 from connections_api.modules.people.router import router as people_router
 from connections_api.modules.review.router import router as review_router
 from connections_api.modules.search.router import router as search_router
+from connections_api.shared.body_limit import (
+    TRANSCRIBE_BODY_LIMIT,
+    TRANSCRIBE_PATH,
+    BodySizeLimit,
+)
 from connections_api.shared.logging import TraceIdMiddleware, configure_logging
 from connections_api.shared.no_store import NoStoreMiddleware
 from connections_api.shared.rate_limit import HEALTH_DB_LIMIT, configure_rate_limiting, limiter
@@ -64,6 +70,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     configure_logging("info")
 
     app = FastAPI(title="Connections Network API")
+    # Innermost (added first): the trace id, no-store and CORS middleware wrap its 413.
+    app.add_middleware(BodySizeLimit, limits={TRANSCRIBE_PATH: TRANSCRIBE_BODY_LIMIT})
     app.add_middleware(TraceIdMiddleware)
     app.add_middleware(NoStoreMiddleware)
     app.add_middleware(
@@ -84,6 +92,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(links_router, prefix=API_PREFIX)
     app.include_router(review_router, prefix=API_PREFIX)
     app.include_router(export_router, prefix=API_PREFIX)
+    app.include_router(assistant_router, prefix=API_PREFIX)
     return app
 
 

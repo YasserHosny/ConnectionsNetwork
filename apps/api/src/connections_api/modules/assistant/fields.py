@@ -7,8 +7,9 @@ sees in the JSON. Value sets and text limits are imported from people/schemas.py
 from __future__ import annotations
 
 from collections.abc import Collection
+from typing import Any
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, TypeAdapter, ValidationError
 
 from connections_api.modules.people.schemas import (
     AvailableFor,
@@ -91,6 +92,41 @@ class FormState(_Strict):
     socialLinks: list[SocialLinkItem] = []
     contacts: list[ContactItem] = []
     connectedToAdmin: bool = True
+
+
+# How one item of each list field is checked, so an invalid item can be dropped on its own.
+_LIST_ITEMS: dict[str, TypeAdapter[Any]] = {
+    "contacts": TypeAdapter(ContactItem),
+    "socialLinks": TypeAdapter(SocialLinkItem),
+    "skills": TypeAdapter(SkillItem),
+    "industries": TypeAdapter(Label),
+    "availableFor": TypeAdapter(AvailableFor),
+}
+
+
+def _valid(adapter: TypeAdapter[Any], item: object) -> bool:
+    try:
+        adapter.validate_python(item)
+    except ValidationError:
+        return False
+    return True
+
+
+def drop_invalid_items(raw: object) -> object:
+    """The incoming form with every list item that fails its own validation left out.
+
+    A row the admin is half-way through ("my site" as a link, a blank contact) must not refuse
+    the whole turn: the model simply does not see it, and the form keeps it. Anything else (a
+    text field over its limit, a list that is not a list) is left for FormState to refuse.
+    """
+    if not isinstance(raw, dict):
+        return raw
+    cleaned = dict(raw)
+    for name, adapter in _LIST_ITEMS.items():
+        items = cleaned.get(name)
+        if isinstance(items, list):
+            cleaned[name] = [item for item in items if _valid(adapter, item)]
+    return cleaned
 
 
 def _has_phone(form: FormState) -> bool:

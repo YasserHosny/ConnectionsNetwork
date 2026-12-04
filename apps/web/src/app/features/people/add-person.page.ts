@@ -70,7 +70,7 @@ import { PersonFormComponent } from './person-form.component';
         </div>
       </section>
     } @else {
-      <app-person-form draftKey="add-person" [submitter]="submit" (saved)="onSaved($event)" />
+      <app-person-form draftKey="add-person" [assistant]="true" [submitter]="submit" (saved)="onSaved($event)" />
     }
   `,
   styles: `

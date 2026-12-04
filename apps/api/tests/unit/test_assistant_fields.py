@@ -14,6 +14,7 @@ from connections_api.modules.assistant.fields import (
     ContactItem,
     FormState,
     SkillItem,
+    drop_invalid_items,
     missing,
 )
 from connections_api.modules.people.schemas import ContactKind, SkillCategory, Strength
@@ -141,3 +142,27 @@ def test_form_round_trips_the_camel_case_json_the_model_sees() -> None:
     assert dumped["nameAr"] == "أحمد" and dumped["strength"] == "weak"
     assert dumped["connectedToAdmin"] is False
     assert FormState.model_validate(dumped) == form
+
+
+def test_drop_invalid_items_keeps_valid_rows_and_leaves_the_rest_to_form_state() -> None:
+    raw = {
+        "organization": "x" * 300,
+        "contacts": [{"kind": "phone", "value": "0100"}, {"kind": "phone", "value": " "}, "junk"],
+        "socialLinks": "not a list",
+    }
+
+    cleaned = drop_invalid_items(raw)
+
+    assert cleaned == {
+        "organization": "x" * 300,
+        "contacts": [{"kind": "phone", "value": "0100"}],
+        "socialLinks": "not a list",
+    }
+    assert raw["contacts"] != cleaned["contacts"]  # type: ignore[index]  # the input is not changed
+    assert drop_invalid_items("not a form") == "not a form"
+
+
+def test_drop_invalid_items_covers_every_list_field() -> None:
+    assert drop_invalid_items({name: [None] for name in LIST_FIELDS}) == {
+        name: [] for name in LIST_FIELDS
+    }

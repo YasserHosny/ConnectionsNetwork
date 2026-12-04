@@ -21,6 +21,8 @@ first. The workflow's gateway container-update step is guarded by the repository
   add the repository variable `ASSISTANT_GATEWAY_ENABLED` = `true`. Then run **Actions, Deploy,
   Run workflow** from `main`. From then on every push to `main` also updates the gateway
   container.
+- **Phase D, turn on voice add:** step 8 below, once the gateway container is healthy: size
+  `person_add`, give the API its two settings, then check.
 
 Placeholders: `<ref>` is the Supabase project reference, `<owner>` the GitHub account or
 organisation (lower case), `<pooler host>` the host the dashboard's **Connect** dialog shows for
@@ -114,8 +116,8 @@ unset KEY
 
 - The 64-character hash goes in `AG_CONNECTIONS_KEY_HASH` on the gateway container. The name is
   the app's `key_hash_env` value in `config/production.yaml`.
-- The key itself goes in the Connections API's environment (plan 3 wires it). It is never stored
-  in the gateway, in the repository or in a log.
+- The key itself goes in the Connections API's environment as `AG_GATEWAY_KEY` (see "Turn on voice
+  add" below). It is never stored in the gateway, in the repository or in a log.
 
 Rotating a key is the same steps with a new key: change the hash on the gateway container, then
 the key in the caller, and restart both.
@@ -199,3 +201,53 @@ or, where `curl` exists: `curl -H "Authorization: Bearer $KEY" localhost:8100/v1
 The answer has the month's settled and reserved dollars, by use case and by end user. Reservations
 still open after 15 minutes count at their reserved amount (spec 6.3), so the total can be a little
 above what the provider billed, never below.
+
+## 8. Turn on voice add
+
+Voice add (the microphone panel on **Add person**) is off until the Connections API is given the
+gateway's address and its app key. Nothing else switches it on. Do this only after steps 1 to 5
+are done and the gateway container is healthy.
+
+1. **Size `person_add` first.** Open `apps/assistant-gateway/config/production.yaml`, use case
+   `person_add`, and set `model`, `effort` and `max_output_tokens` from the model trial's report
+   (`scripts/voice_add_trial/README.md` says how to read it). The file's values today are
+   placeholders (`claude-haiku-4-5`, `low`, 2000). The trial raised its own cap to 4000 because
+   thinking shares the cap, so do not copy 4000 either way: size `max_output_tokens` from the
+   report's **max output tokens** column for the chosen setting, with headroom. Too low, and
+   answers come back cut off (`provider_truncated`, which the API reports as a 502
+   `assistant_failed`). Every model named there needs a `pricing` entry. Leave
+   `max_input_chars` at 60000 or above: one turn is the system prompt (about 13 000
+   characters), the network's skill and industry labels (about 85 characters a skill), the form,
+   and up to ten earlier turns (2 500 characters each). The API trims the oldest turns to keep a
+   turn under 55 000 characters; a turn that still does not fit says "That conversation got too
+   long" (413 `assistant_input_too_large`). Merge and let the deploy run (step 6): the config is
+   baked into the image.
+2. **Give the API its two settings.** On the `connections-api` container (bunny.net: the
+   container's environment variables; the gateway shares the app's network):
+
+   | Variable | Value |
+   |---|---|
+   | `AG_GATEWAY_URL` | `http://127.0.0.1:8100` |
+   | `AG_GATEWAY_KEY` | the Connections app **key** from step 3 (not its hash) |
+
+   Then restart `connections-api` (or run the Deploy workflow again) so it reads them. Both must
+   be set and non-blank; a blank value counts as unset.
+3. **Check.** Signed in as the admin, open the web app's **Add person** page: the microphone panel
+   shows. Or call `GET /api/v1/assistant/status` with the admin's session: it answers
+   `{"available": true, ...}`. Otherwise it answers `available: false`, and `reason` says why:
+   `not_configured` means one of the two variables is missing or blank on the API container, and
+   `unavailable` that the gateway could not be reached or refused the key. `available: false`
+   with `reason: null` (and `speech` and `budget` present) means the month's budget is used up.
+4. **Request size.** The audio upload route (`POST /api/v1/assistant/transcribe`) is the only
+   one that takes more than 1m: Nginx allows it 11m already (`infra/nginx/nginx.conf`) and the API
+   enforces the same cap, so there is nothing to change. Anything you put in front of Nginx
+   must allow 11 MB bodies on that path.
+
+**Turn it off.** Unset `AG_GATEWAY_KEY` on `connections-api` and restart that container. The
+status route then answers `available: false`, `person-draft` and `transcribe` answer 503
+`assistant_not_configured`, and the web app hides the panel on its next load. The gateway keeps
+running; its caps and ledger are unaffected.
+
+**Locally (`docker compose`).** Put the raw key in `AG_GATEWAY_KEY` and its sha256 in
+`AG_CONNECTIONS_KEY_HASH` in `.env`, with a provider key, and `docker compose up`. Compose already
+points `AG_GATEWAY_URL` at the gateway container; leaving `AG_GATEWAY_KEY` empty keeps voice add off.

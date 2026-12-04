@@ -58,6 +58,7 @@ esac >/etc/nginx/conf.d/real-ip.inc
 VARS='${BACKEND_HOST} ${SUPABASE_URL}'
 envsubst "$VARS" </etc/nginx/templates/default.conf.template >/etc/nginx/conf.d/default.conf
 envsubst "$VARS" </etc/nginx/templates/security-headers.inc.template >/etc/nginx/conf.d/security-headers.inc
+envsubst "$VARS" </etc/nginx/templates/api-proxy.inc.template >/etc/nginx/conf.d/api-proxy.inc
 
 printf '{"supabaseUrl":"%s","supabaseAnonKey":"%s"}\n' "$SUPABASE_URL" "$SUPABASE_ANON_KEY" \
     >/usr/share/nginx/html/runtime-config.json

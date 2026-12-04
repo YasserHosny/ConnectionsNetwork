@@ -4,6 +4,7 @@ import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { Router, provideRouter } from '@angular/router';
 import { provideTranslateService } from '@ngx-translate/core';
 import type { CreatePersonResponse, NewPersonRequest } from '@connections/domain-types';
+import { type Observable, of } from 'rxjs';
 
 import { AuthService } from '../../core/auth.service';
 import { DraftStore } from '../../core/draft.store';
@@ -15,6 +16,8 @@ import {
   loadCatalogues,
 } from '../../testing/test-helpers';
 import { AddPersonPage } from './add-person.page';
+import type { AssistantStatus, PersonDraftResponse } from './assistant/assistant.model';
+import { AssistantService } from './assistant/assistant.service';
 
 function createdPerson(id: string, duplicates: CreatePersonResponse['possible_duplicates'] = []) {
   return { person: { id, display_name: 'Sara Ali' }, possible_duplicates: duplicates } as CreatePersonResponse;
@@ -25,6 +28,8 @@ describe('AddPersonPage', () => {
   let http: HttpTestingController;
   let drafts: DraftStore;
   let navigate: jasmine.Spy;
+  let assistantStatus: AssistantStatus;
+  let assistant: { status: jasmine.Spy; draft: jasmine.Spy; transcribe: jasmine.Spy };
 
   const el = () => fixture.nativeElement as HTMLElement;
   const nameInput = () => el().querySelector('[formcontrolname="nameLatin"]') as HTMLInputElement;
@@ -43,6 +48,13 @@ describe('AddPersonPage', () => {
 
   beforeEach(() => {
     localStorage.clear();
+    // The assistant is off unless a test turns it on.
+    assistantStatus = { available: false, reason: 'not_configured' };
+    assistant = {
+      status: jasmine.createSpy('status').and.callFake((): Observable<AssistantStatus> => of(assistantStatus)),
+      draft: jasmine.createSpy('draft'),
+      transcribe: jasmine.createSpy('transcribe'),
+    };
     TestBed.configureTestingModule({
       providers: [
         provideRouter([]),
@@ -50,6 +62,7 @@ describe('AddPersonPage', () => {
         provideHttpClientTesting(),
         provideTranslateService(),
         { provide: AuthService, useValue: fakeAuthService(fakeSession('aal2')) },
+        { provide: AssistantService, useValue: assistant },
       ],
     });
     loadCatalogues();
@@ -296,5 +309,57 @@ describe('AddPersonPage', () => {
     expect((req.request.body as NewPersonRequest).connect_to_person_id).toBe('p-9');
     req.flush(createdPerson('new-1'));
     await settle();
+  });
+
+  describe('the assistant', () => {
+    const budget = { used_usd: 0, cap_usd: 5, warning: false };
+
+    beforeEach(() => {
+      assistantStatus = {
+        available: true,
+        reason: null,
+        speech: { mode: 'browser', language: 'ar-EG', max_seconds: 59 },
+        budget,
+      };
+    });
+
+    it('is offered on the add page when available', () => {
+      open();
+
+      expect(el().querySelector('app-assistant-panel textarea')).not.toBeNull();
+    });
+
+    it('starts a new conversation for the next person', async () => {
+      const draft: PersonDraftResponse = { changes: {}, reply: 'Noted.', declined: ['phone'], new_skills: [], budget };
+      assistant.draft.and.returnValue(of(draft));
+      open();
+      const box = () => el().querySelector('app-assistant-panel textarea') as HTMLTextAreaElement;
+      const send = () => {
+        (el().querySelector('app-assistant-panel button.send') as HTMLButtonElement).click();
+        fixture.detectChanges();
+      };
+      box().value = 'Sara';
+      box().dispatchEvent(new Event('input'));
+      fixture.detectChanges();
+      send();
+
+      fillAndSubmit();
+      http
+        .expectOne('/api/v1/people')
+        .flush(createdPerson('new-1', [{ person_id: 'old-1', display_name: 'Sara A.', matched_on: 'whatsapp' }]));
+      await settle();
+      (el().querySelector('button.add-another') as HTMLButtonElement).click();
+      await settle();
+
+      box().value = 'Omar';
+      box().dispatchEvent(new Event('input'));
+      fixture.detectChanges();
+      send();
+
+      const request = assistant.draft.calls.mostRecent().args[0];
+      expect(request.utterance).toBe('Omar');
+      expect(request.history).toEqual([]);
+      expect(request.declined).toEqual([]);
+    });
   });
 });

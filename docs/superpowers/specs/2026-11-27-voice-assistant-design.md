@@ -199,7 +199,7 @@ apps:
         model: claude-haiku-4-5                   # set from the trial (Part C)
         effort: low                               # ignored by models without effort
         max_output_tokens: 2000
-        max_input_chars: 20000
+        max_input_chars: 60000
         cap_usd: null                             # optional per-use-case monthly cap
         speech: {mode: browser, language: ar-EG}  # or {mode: server, provider: openai, language: ar}
         max_audio_seconds: 60

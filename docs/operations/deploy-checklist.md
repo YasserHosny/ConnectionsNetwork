@@ -7,7 +7,8 @@ agent that wrote this file. After it, every push to `main` redeploys through
 
 The Assistant Gateway, the third container of the bunny.net app, has its own one-time setup:
 `docs/operations/assistant-gateway.md` (its first section gives the order: merge first, then
-the setup, then enable the gateway update step with a repository variable).
+the setup, then enable the gateway update step with a repository variable). Voice add, which
+needs the gateway, is off until you follow its section 8, "Turn on voice add".
 
 Work top to bottom. Each step ends with how to check it. Steps 2, 4 and 5 end with smoke tests that
 need a running stack; those are run after step 9 (marked below).
@@ -308,6 +309,11 @@ Set these on the containers in the bunny.net app (never in the repository or in 
 Do not set `SUPABASE_JWT_SECRET` (hosted tokens are verified against the project's published signing
 keys, and any HS256 token is refused), and leave `FORWARDED_ALLOW_IPS` unset (the image default,
 `127.0.0.1`, is Nginx in the same app). Never set it to `*`.
+
+Request body caps: Nginx limits `/api/` to 1m, except the voice upload `POST
+/api/v1/assistant/transcribe`, which takes up to 11m (`infra/nginx/nginx.conf`; 10 MB of audio plus
+form framing). The API enforces the same 11 MiB on that path itself (`shared/body_limit.py`).
+Any proxy or CDN in front of Nginx must allow 11 MB bodies on that path too.
 
 Verify: both containers are healthy in the dashboard. A web container that restarts in a loop
 prints the reason (`SUPABASE_URL must be a bare origin` and similar); an API container that restarts

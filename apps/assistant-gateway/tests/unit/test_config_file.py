@@ -338,4 +338,8 @@ def test_committed_files_load() -> None:
     local = load_config(CONFIG_DIR / "local.yaml", FAKE_ENV)
     assert set(local.apps) == {"connections", "connections-trial"}
     assert local.apps["connections-trial"].use_cases["eval"].model == "per-request"
-    assert set(load_config(CONFIG_DIR / "production.yaml", FAKE_ENV).apps) == {"connections"}
+    production = load_config(CONFIG_DIR / "production.yaml", FAKE_ENV)
+    assert set(production.apps) == {"connections"}
+    # The owner's caps; the Anthropic workspace limit ($16) sits just above them and the trial's.
+    budget = production.apps["connections"].budget
+    assert (budget.monthly_cap_usd, budget.per_user_daily_cap_usd) == (Decimal(10), Decimal(2))

@@ -291,6 +291,15 @@ Plan: `docs/superpowers/plans/2026-12-03-voice-add.md`. Turning it on:
   to retype a half-finished row.
 - **V8, no auto-send (spec 8.1).** The transcript goes into the text box and the admin presses
   Send. Cost if wrong: one extra tap per utterance.
+- **V13, a speech language switch (2026-12-06).** Browser speech hears one language at a time, and
+  the trial showed `ar-EG` turns English into Arabic gibberish. A switch next to the mic, عربي /
+  English, picks the recogniser's language: Arabic is the status's language when that is an Arabic
+  locale (`ar-EG` otherwise), English is `en-US`. It is shown for browser speech only: server speech
+  takes its language from the gateway's config (the provider detects it only when none is set). It
+  is disabled while the mic listens (the recogniser takes its language when it
+  starts), and is remembered on the device in `localStorage` (`assistant.speechLanguage`; Arabic
+  when storage is blocked or holds anything else). The model needs no change: it already reads
+  both. Cost if wrong: one tap before speaking English. Spoken emails stay a speech problem.
 
 ### Turned on in production (2026-12-05)
 

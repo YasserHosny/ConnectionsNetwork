@@ -95,6 +95,7 @@
       "micStart": "Start voice input",
       "micStop": "Stop voice input",
       "micUnavailable": "Voice input unavailable",
+      "speechLanguage": "Speech language",
       "micDenied": "Microphone access was refused. You can type instead.",
       "budgetWarning": "Assistant spending this month: {{used}} of {{cap}} US dollars.",
       "blocked": "The form is waiting for you to press Try again or Start over.",

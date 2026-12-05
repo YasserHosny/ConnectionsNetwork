@@ -85,6 +85,7 @@ class FailingCase:
     reply_failed: bool = False  # the reply asked what it should not, or missed an ask
     reply_not_asked: tuple[str, ...] = ()  # tier names only, never the reply
     reply_asked_wrongly: tuple[str, ...] = ()
+    reply_not_quoted: bool = False
 
 
 @dataclass(frozen=True)
@@ -277,6 +278,7 @@ def _failing_case(r: Mapping[str, Any], kind: str, cer: float | None) -> Failing
         reply_failed=reply_failed,
         reply_not_asked=_names(g.get("reply_not_asked")),
         reply_asked_wrongly=_names(g.get("reply_asked_wrongly")),
+        reply_not_quoted=g.get("reply_not_quoted") is True,
     )
 
 
@@ -807,7 +809,9 @@ def _failing_line(f: FailingCase) -> str:
         )
         if names
     ]
-    if f.reply_failed and not (f.reply_not_asked or f.reply_asked_wrongly):
+    if f.reply_not_quoted:
+        parts.append("reply did not quote the guessed spelling")
+    if f.reply_failed and not (f.reply_not_asked or f.reply_asked_wrongly or f.reply_not_quoted):
         parts.append("reply did not ask / asked when it shouldn't")  # an older grade: no names
     return f"- {case}: {'; '.join(parts)}"
 

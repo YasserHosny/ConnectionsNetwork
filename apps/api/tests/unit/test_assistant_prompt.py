@@ -326,3 +326,22 @@ def test_system_prompt_egyptian_honorifics_are_titles_not_names() -> None:
         assert title in names_rule, title
     assert "not part of the name" in names_rule
     assert "دكتورة" in names_rule and "only when it is the person's job" in names_rule
+
+
+def test_system_prompt_turns_spoken_emails_into_an_address_and_quotes_a_guess() -> None:
+    # Browser speech (ar-EG) heard "noha dot ali at gmail dot com" as "نهى دوت علي الجيميل.com".
+    contacts_rule = SYSTEM_PROMPT.split("7. Contacts:")[1].split("8. Social links:")[0]
+    for spoken in ("دوت", "آت", "اندرسكور", "الجيميل", "هوتميل", "ياهو"):
+        assert spoken in contacts_rule, spoken
+    assert "سارة دوت محمود الهوتميل.com" in contacts_rule
+    assert "sara.mahmoud@hotmail.com" in contacts_rule
+    # The trial's own sentence (case 18) stays out of the prompt, so the trial measures the rule.
+    assert "نهى" not in SYSTEM_PROMPT and "noha" not in SYSTEM_PROMPT
+    assert "most common spelling" in contacts_rule
+    assert "exception to rules 2 and 3" in contacts_rule
+    # Not repeated in rule 2: any exception named there made the model drop stated values too
+    # (case 15's industry: 2 of 5 calls with a note in rule 2, 5 of 5 without, 2026-12-06).
+    never_invent = SYSTEM_PROMPT.split("2. Never invent.")[1].split("3. Names:")[0]
+    assert "email" not in never_invent
+    reply_rules = SYSTEM_PROMPT.split("# The reply")[1].split("# Output")[0]
+    assert "quote the address" in reply_rules

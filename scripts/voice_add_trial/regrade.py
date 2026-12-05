@@ -53,7 +53,13 @@ from scripts.voice_add_trial.cases import (
     start_state,
 )
 from scripts.voice_add_trial.grade import grade_turn
-from scripts.voice_add_trial.run import LOCK_NAME, cases_with_items, input_sha256, save_results
+from scripts.voice_add_trial.run import (
+    LOCK_NAME,
+    WRITTEN,
+    cases_with_items,
+    input_sha256,
+    save_results,
+)
 
 
 class RegradeError(ValueError):
@@ -125,7 +131,14 @@ def regrade(results: dict[str, Any], cases: TrialCases) -> dict[str, Any]:
             continue
         draft = _draft(stored) if answered and isinstance(stored, Mapping) else Draft()
         try:
-            graded = grade_turn(case, start, draft, cases.vocabulary, start_declined=declined)
+            graded = grade_turn(
+                case,
+                start,
+                draft,
+                cases.vocabulary,
+                start_declined=declined,
+                quotes=row.get("source") == WRITTEN,
+            )
         except Exception as e:  # noqa: BLE001 - a grader bug must not lose the stored answers
             # As in run.py: the class name only, and the turn counts as a model failure.
             row.update(grade=None, grade_error=type(e).__name__)

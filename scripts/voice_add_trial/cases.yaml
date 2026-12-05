@@ -23,7 +23,11 @@
 #
 # `say` is copied verbatim from the spec (its "(after N)" marker is `start_from`). Every case is
 # connected to the admin (connected_to_admin defaults to true). reply_asks / reply_not_asks use
-# tier names: name, strength, profession, skills, phone.
+# tier names: name, strength, profession, skills, phone. reply_quotes is text the reply must
+# contain (case-insensitive): a spelling the model guessed, quoted back for the admin to confirm.
+#
+# Cases 18-20 are not in the spec: spoken emails written the way browser speech (ar-EG) heard the
+# owner on 2026-12-05 (case 18 is that transcript of case 13, verbatim).
 
 vocabulary:
   skills:
@@ -472,5 +476,80 @@ cases:
       industries: empty
       socialLinks: empty
       contacts: empty
+    declined: []
+    reply_asks: []
+
+  - id: "18"
+    say: "إيميلها نهى دوت علي الجيميل.com"
+    # The browser wrote the name in Arabic letters and dropped "at"; "الجيميل" names the domain.
+    # JUDGEMENT: noha is the common spelling of نهى; the reply quotes it so the admin can fix it.
+    expect:
+      nameAr: empty
+      nameLatin: empty
+      strength: empty
+      connectionNote: empty
+      headline: empty
+      organization: empty
+      profession: empty
+      seniority: empty
+      availableFor: empty
+      city: empty
+      country: empty
+      adminNotes: empty
+      skills: empty
+      industries: empty
+      socialLinks: empty
+      contacts:
+        - {kind: email, value: "noha.ali@gmail.com"}
+    declined: []
+    reply_asks: []
+    reply_quotes: ["noha.ali@gmail.com"]
+
+  - id: "19"
+    say: "الإيميل بتاعه احمد اندرسكور سمير آت هوتميل دوت كوم"
+    # Every part in Arabic letters: separators spoken as words, the name transliterated.
+    expect:
+      nameAr: empty
+      nameLatin: empty
+      strength: empty
+      connectionNote: empty
+      headline: empty
+      organization: empty
+      profession: empty
+      seniority: empty
+      availableFor: empty
+      city: empty
+      country: empty
+      adminNotes: empty
+      skills: empty
+      industries: empty
+      socialLinks: empty
+      contacts:
+        - {kind: email, value: "ahmed_samir@hotmail.com"}
+    declined: []
+    reply_asks: []
+    reply_quotes: ["ahmed_samir@hotmail.com"]
+
+  - id: "20"
+    say: "ايميلها mona.hassan at yahoo dot com"
+    # The address itself in Latin letters: nothing is guessed, so nothing needs quoting.
+    expect:
+      nameAr: empty
+      nameLatin: empty
+      strength: empty
+      connectionNote: empty
+      headline: empty
+      organization: empty
+      profession: empty
+      seniority: empty
+      availableFor: empty
+      city: empty
+      country: empty
+      adminNotes: empty
+      skills: empty
+      industries: empty
+      socialLinks: empty
+      contacts:
+        - {kind: email, value: "mona.hassan@yahoo.com"}
     declined: []
     reply_asks: []

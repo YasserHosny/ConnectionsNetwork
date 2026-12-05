@@ -299,7 +299,22 @@ Plan: `docs/superpowers/plans/2026-12-03-voice-add.md`. Turning it on:
   is disabled while the mic listens (the recogniser takes its language when it
   starts), and is remembered on the device in `localStorage` (`assistant.speechLanguage`; Arabic
   when storage is blocked or holds anything else). The model needs no change: it already reads
-  both. Cost if wrong: one tap before speaking English. Spoken emails stay a speech problem.
+  both. Cost if wrong: one tap before speaking English. Spoken emails are V14.
+- **V14, spoken emails become an address; a guessed spelling is quoted back (2026-12-06).** Browser
+  speech heard "noha dot ali at gmail dot com" as "نهى دوت علي الجيميل.com". Rule 7 now reads
+  spoken separators in either script (دوت, آت, اندرسكور, ...), maps providers heard in Arabic
+  letters (الجيميل is gmail), puts the @ before the provider when no "at" was heard, and writes a
+  name heard in Arabic letters in its most common Latin spelling. That is the one value the model
+  may spell itself (the owner chose a best guess plus a confirmation over leaving the email out),
+  so the reply quotes the address and asks the admin to check it. The trial gained cases 18-20
+  and `reply_quotes` (written rows only; a quote of the model's own spelling counts). The prompt's
+  example is not case 18, so the trial measures the rule. The exception is stated in rule 7 only:
+  a note about it in rule 2 ("Never invent"), in either of two wordings, made the model drop
+  stated values too (case 15's industry: 2 of 5 calls with it, 5 of 5 without). Final prompt, two
+  Sonnet medium runs on the 20 written cases: 98.0% field accuracy both times, replies 100%, 0
+  invented; all four email cases right both times. The reply also quotes an address heard in
+  Latin letters (cases 13 and 20), which is harmless. The one failure left is case 3 (a lone
+  first name). Cost if wrong: an email to fix by hand, flagged in the reply.
 
 ### Turned on in production (2026-12-05)
 

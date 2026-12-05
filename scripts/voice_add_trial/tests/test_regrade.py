@@ -245,23 +245,23 @@ def test_a_case_added_since_the_run_is_unmeasured_and_named(
     run_trial(tmp_path, FakeGateway())
     doc = yaml.safe_load(CASES_PATH.read_text(encoding="utf-8"))
     doc["cases"].append(
-        {"id": "18", "say": "ضيف منى.", "expect": {"nameAr": ["منى"]}, "declined": []}
+        {"id": "added-1", "say": "ضيف منى.", "expect": {"nameAr": ["منى"]}, "declined": []}
     )
-    doc["cases"].append({"id": "19", "say": "تمام.", "expect": {}, "declined": []})
+    doc["cases"].append({"id": "added-2", "say": "تمام.", "expect": {}, "declined": []})
     cases = tmp_path / "added.yaml"
     cases.write_text(yaml.safe_dump(doc, allow_unicode=True), encoding="utf-8")
     path = tmp_path / "results.json"
     no_network(monkeypatch)
     assert regrade.main([str(path), "--cases", str(cases)]) == 0
     after = load(path)
-    assert after["case_ids"] == [str(i) for i in range(1, 18)]  # the run's, unchanged
-    assert after["regraded"]["added"] == ["18", "19"]
-    assert after["regraded"]["unmeasured"] == ["18"]  # 19 has nothing to grade
+    assert after["case_ids"] == [str(i) for i in range(1, 21)]  # the run's, unchanged
+    assert after["regraded"]["added"] == ["added-1", "added-2"]
+    assert after["regraded"]["unmeasured"] == ["added-1"]  # added-2 has nothing to grade
     rows = report.summarise(after).extraction.values()
-    assert all("case 18 added since the run" in (r.incomplete() or "") for r in rows)
+    assert all("case added-1 added since the run" in (r.incomplete() or "") for r in rows)
     text = (tmp_path / "report.md").read_text(encoding="utf-8")
     assert "Cases added since the run" in text
-    assert "18" in capsys.readouterr().err
+    assert "added-1" in capsys.readouterr().err
 
 
 def test_a_case_removed_since_the_run_is_reported(

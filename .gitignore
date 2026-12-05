@@ -30,6 +30,9 @@ htmlcov/
 playwright-report/
 test-results/
 
+# Supabase CLI state (linked project, CLI version): each checkout links its own.
+supabase/.temp/
+
 # Editor / OS
 .DS_Store
 *.swp

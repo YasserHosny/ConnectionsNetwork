@@ -292,6 +292,38 @@ Plan: `docs/superpowers/plans/2026-12-03-voice-add.md`. Turning it on:
 - **V8, no auto-send (spec 8.1).** The transcript goes into the text box and the admin presses
   Send. Cost if wrong: one extra tap per utterance.
 
+### Turned on in production (2026-12-05)
+
+Runbook sections 1 to 8, in order:
+
+- **Database:** the `assistant_gateway` role (not a superuser, no `bypassrls`) owns the
+  `assistant_gateway` schema; `0001_ledger` is applied. `AG_DATABASE_URL` uses the transaction
+  pooler, `aws-1-eu-west-1.pooler.supabase.com:6543`.
+- **Caps:** `connections` is capped at $10 a month and $2 a user a day (#21). With Sonnet medium a
+  person costs about $0.02, so about 500 people a month.
+- **Anthropic:** the key `connections-gateway-prod` is in the `connections-assistant` workspace and
+  never expires; the caps and the workspace limit bound the spend. The workspace limit is $16, just
+  above this app's $10 and the trial's $5, which share the workspace. Raise it with any cap.
+- **bunny.net:** the `assistant-gateway` container runs `ghcr.io/yasserhosny/assistant-gateway:latest`
+  with no endpoint, so only `connections-api` reaches it on `127.0.0.1:8100`. Its variables are
+  `AG_ENV`, `AG_DATABASE_URL`, `AG_CONNECTIONS_KEY_HASH` and `ANTHROPIC_API_KEY`; it has no health
+  checks, like the other two containers. `connections-api` has `AG_GATEWAY_URL` and `AG_GATEWAY_KEY`.
+- **Deploy:** the repository variable `ASSISTANT_GATEWAY_ENABLED` is `true`. A manual Deploy run
+  updated the gateway container successfully.
+- **Check:** the Add person page shows the assistant panel. One typed turn ("ضيف تجربة اختبار،
+  مهندس، وعلاقتي بيه عادية") came back through Sonnet: it asked for the name and a phone or
+  WhatsApp, set strength to normal, and did not take "تجربة اختبار" as a name. Nothing was saved.
+- **Secrets:** the database password and the app key were generated on the owner's machine and
+  pasted by the owner; they were never shown in a terminal or in a transcript, and the local copies
+  are deleted. Rotating either one follows runbook sections 1 and 3.
+
+Still to watch:
+
+- The bunny.net account balance read $0.06 on the day; a prepaid account that runs dry stops the
+  containers.
+- The Supabase SQL editor may hold an unsaved tab with the role's `create role ... password` line;
+  close it without saving.
+
 ### Open follow-ups
 
 Deferred minors from the build review, by area:
@@ -330,7 +362,10 @@ Deferred minors from the build review, by area:
   speech, not the model: the fully English sentence (case 6) came out as Arabic gibberish (CER
   100%) and a spoken email (case 13) as "نهى دوت علي الجيميل.com". Without case 6, Sonnet scores
   92.9% on the recordings. Open: English and spoken emails by voice (a language switch on the
-  microphone, or server speech; the trial's `--speech openai` run has not been tried).
+  microphone, or server speech). Server speech was tried on 2026-12-05 and stopped at the first
+  call: the OpenAI account's billing is not active (`billing_not_active`, a 429 that the gateway
+  reports as `provider_unavailable`). The owner dropped it for now; nothing was transcribed or
+  billed.
 - **Linux Chrome hears the system default input.** Web Speech ignores Chrome's own microphone
   choice there, so a silent default (a USB device with no mic) gives "the browser heard nothing"
   while the page's recording is fine. Worth a line in the voice-add help.

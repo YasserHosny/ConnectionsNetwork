@@ -326,3 +326,15 @@ def test_system_prompt_egyptian_honorifics_are_titles_not_names() -> None:
         assert title in names_rule, title
     assert "not part of the name" in names_rule
     assert "دكتورة" in names_rule and "only when it is the person's job" in names_rule
+
+
+def test_system_prompt_turns_spoken_emails_into_an_address_and_quotes_a_guess() -> None:
+    # Browser speech (ar-EG) heard "noha dot ali at gmail dot com" as "نهى دوت علي الجيميل.com".
+    contacts_rule = SYSTEM_PROMPT.split("7. Contacts:")[1].split("8. Social links:")[0]
+    for spoken in ("دوت", "آت", "اندرسكور", "الجيميل", "هوتميل", "ياهو"):
+        assert spoken in contacts_rule, spoken
+    assert "نهى دوت علي الجيميل.com" in contacts_rule
+    assert "noha.ali@gmail.com" in contacts_rule
+    assert "most common spelling" in contacts_rule
+    reply_rules = SYSTEM_PROMPT.split("# The reply")[1].split("# Output")[0]
+    assert "quote the address" in reply_rules

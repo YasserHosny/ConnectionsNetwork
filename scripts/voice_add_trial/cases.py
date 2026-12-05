@@ -144,6 +144,9 @@ class TurnCase:
     declined: list[str] = field(default_factory=list)
     reply_asks: list[str] = field(default_factory=list)
     reply_not_asks: list[str] = field(default_factory=list)
+    # Text the reply must contain (case-insensitive): a spelling the model guessed, quoted back so
+    # the admin can confirm it.
+    reply_quotes: list[str] = field(default_factory=list)
     connected_to_admin: bool = True
 
 
@@ -162,6 +165,7 @@ class _RawCase(_Strict):
     declined: list[str] = []
     reply_asks: list[str] = []
     reply_not_asks: list[str] = []
+    reply_quotes: list[str] = []
     connected_to_admin: bool = True
 
 
@@ -229,6 +233,8 @@ def _parse_case(raw: Mapping[str, object], earlier: Mapping[str, TurnCase]) -> T
         bad = [v for v in getattr(c, list_name) if v not in allowed]
         if bad:
             raise CasesError(f"case {c.id}: {list_name} {bad} not among {list(allowed)}")
+    if any(not quote.strip() for quote in c.reply_quotes):
+        raise CasesError(f"case {c.id}: reply_quotes has a blank entry")
     return TurnCase(
         id=c.id,
         say=c.say,
@@ -238,6 +244,7 @@ def _parse_case(raw: Mapping[str, object], earlier: Mapping[str, TurnCase]) -> T
         declined=c.declined,
         reply_asks=c.reply_asks,
         reply_not_asks=c.reply_not_asks,
+        reply_quotes=c.reply_quotes,
         connected_to_admin=c.connected_to_admin,
     )
 

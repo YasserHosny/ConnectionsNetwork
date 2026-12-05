@@ -158,6 +158,8 @@ class TurnGrade:
     # Why `reply_ok` is false, by tier name only: asks the reply missed, and asks it made wrongly.
     reply_not_asked: list[str] = field(default_factory=list)
     reply_asked_wrongly: list[str] = field(default_factory=list)
+    # The reply left out a spelling the case expects it to quote back (reply_quotes).
+    reply_not_quoted: bool = False
 
 
 # --- comparing single values ----------------------------------------------------------------------
@@ -402,6 +404,7 @@ def grade_turn(
 
     not_asked = [n for n in case.reply_asks if not asks(draft.reply, n)]
     asked_wrongly = [n for n in case.reply_not_asks if asks(draft.reply, n)]
+    not_quoted = any(q.casefold() not in draft.reply.casefold() for q in case.reply_quotes)
     return TurnGrade(
         case_id=case.id,
         fields_total=total,
@@ -411,9 +414,10 @@ def grade_turn(
         invented=invented,
         overwritten=overwritten,
         new_skill_when_existing=list(draft.new_skills) if missed_existing else [],
-        reply_ok=not (not_asked or asked_wrongly),
+        reply_ok=not (not_asked or asked_wrongly or not_quoted),
         dropped=list(draft.dropped),
         wrong=wrong,
         reply_not_asked=not_asked,
         reply_asked_wrongly=asked_wrongly,
+        reply_not_quoted=not_quoted,
     )

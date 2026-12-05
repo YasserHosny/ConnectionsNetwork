@@ -658,3 +658,14 @@ def test_failing_cases_list_reply_only_failures_by_name(tmp_path: Path) -> None:
     )
     assert "- case 3: reply did not ask / asked when it shouldn't" in failing
     assert m in failing and e is None
+
+
+def test_failing_cases_name_a_reply_that_did_not_quote_its_guess(tmp_path: Path) -> None:
+    doc = results_where(haiku=dict())
+    for r in doc["extraction"]:
+        if r["case_id"] == "2" and r["source"] == "written":
+            r["grade"] |= {"reply_ok": False, "reply_not_quoted": True}
+    text = write(doc, tmp_path).read_text(encoding="utf-8")
+    failing = text.split("## Failing cases")[1].split("\n## ")[0]
+    assert "- case 2: reply did not quote the guessed spelling" in failing
+    assert "did not ask / asked" not in failing

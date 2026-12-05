@@ -43,9 +43,18 @@ def case(
 
 
 def test_committed_cases_load_and_match_the_spec_count(committed: TrialCases) -> None:
-    assert len(committed.cases) == 17
+    # The spec's 17, then 18-20: spoken emails as the browser hears them (2026-12-06).
+    assert len(committed.cases) == 20
     assert [x.say for x in committed.cases][0].startswith("ضيف أحمد سمير")
-    assert [x.id for x in committed.cases] == [str(n) for n in range(1, 18)]
+    assert [x.id for x in committed.cases] == [str(n) for n in range(1, 21)]
+
+
+def test_spoken_email_cases_quote_only_a_guessed_spelling(committed: TrialCases) -> None:
+    by_id = {c.id: c for c in committed.cases}
+    assert by_id["18"].reply_quotes == ["noha.ali@gmail.com"]  # نهى: transliterated, so confirm
+    assert by_id["19"].reply_quotes == ["ahmed_samir@hotmail.com"]
+    assert by_id["20"].reply_quotes == []  # all Latin: nothing was guessed
+    assert by_id["13"].reply_quotes == []
 
 
 def test_the_vocabulary_is_the_spec_list_with_no_aliases(committed: TrialCases) -> None:
@@ -212,6 +221,13 @@ def test_declined_and_reply_names_are_checked(write_cases: Writer) -> None:
         load_cases(write_cases([case("1", reply_asks=["email"])]))
     with pytest.raises(CasesError, match="reply_not_asks"):
         load_cases(write_cases([case("1", reply_not_asks=["phonee"])]))
+
+
+def test_reply_quotes_must_be_non_blank(write_cases: Writer) -> None:
+    with pytest.raises(CasesError, match="reply_quotes"):
+        load_cases(write_cases([case("1", reply_quotes=["  "])]))
+    loaded = load_cases(write_cases([case("1", reply_quotes=["a@b.com"])]))
+    assert loaded.cases[0].reply_quotes == ["a@b.com"]
 
 
 def test_history_reply_goes_with_start_from(write_cases: Writer) -> None:

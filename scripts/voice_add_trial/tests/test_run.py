@@ -221,7 +221,7 @@ def test_without_yes_prints_plan_and_makes_no_calls(
     out = capsys.readouterr().out
     assert code == 0 and results is None
     assert fake.requests == [] and "worst case" in out
-    assert "66 extraction calls" in out  # 2 settings x (17 written + 16 browser)
+    assert "78 extraction calls" in out  # 2 settings x (20 written + 19 browser)
     assert "2 speech calls" in out and "placeholder price" in out
 
 

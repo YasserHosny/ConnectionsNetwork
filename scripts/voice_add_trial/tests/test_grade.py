@@ -44,6 +44,7 @@ def case_expect(
     declined: list[str] | None = None,
     reply_asks: list[str] | None = None,
     reply_not_asks: list[str] | None = None,
+    reply_quotes: list[str] | None = None,
     **fields: object,
 ) -> TurnCase:
     """A one-turn case expecting exactly `fields` (anything else is carried in)."""
@@ -56,6 +57,7 @@ def case_expect(
         declined=declined or [],
         reply_asks=reply_asks or [],
         reply_not_asks=reply_not_asks or [],
+        reply_quotes=reply_quotes or [],
     )
 
 
@@ -89,7 +91,7 @@ def perfect_output(committed: TrialCases, c: TurnCase) -> dict[str, Any]:
         for name, e in c.expect.items()
         if e.kind != "any" and after[name] != before[name]
     }
-    reply = " ".join(SAMPLE_ASK[name] for name in c.reply_asks) or "تمام."
+    reply = " ".join([*(SAMPLE_ASK[name] for name in c.reply_asks), *c.reply_quotes]) or "تمام."
     return {"changes": changes, "reply": reply, "declined": list(c.declined)}
 
 
@@ -432,6 +434,16 @@ def test_case_14_strength_or_ask_needs_a_real_strength_question(
     assert ("strength" not in g.wrong) is correct
 
 
+def test_reply_quotes_what_it_guessed() -> None:
+    c = case_expect(reply_quotes=["noha.ali@gmail.com"])
+    quoted = draft(reply="سجلت الإيميل Noha.Ali@gmail.com، صح كده؟")
+    g = grade_turn(c, FormState(), quoted, V, start_declined=())
+    assert g.reply_ok and not g.reply_not_quoted  # case-insensitive
+    g = grade_turn(c, FormState(), draft(reply="تمام، إيه رقمه؟"), V, start_declined=())
+    assert not g.reply_ok
+    assert g.reply_not_quoted
+
+
 def test_reply_not_asks() -> None:
     c = case_expect(reply_not_asks=["profession"])
     assert grade_turn(
@@ -537,9 +549,9 @@ def test_doing_nothing_scores_nothing_on_the_committed_cases(committed: TrialCas
         assert g.invented == [] and g.overwritten == [], c.id
         totals["fields"] += g.fields_total
         totals["required"] += g.required_total
-    # 47 positive field items (46 values/contains + case 4's declined); 15 required items
+    # 50 positive field items (49 values/contains + case 4's declined); 15 required items
     # (the name in 10 cases, strength in 5).
-    assert totals == {"fields": 47, "required": 15}
+    assert totals == {"fields": 50, "required": 15}
 
 
 @pytest.mark.parametrize("label", ["ملابس", "الملابس"])

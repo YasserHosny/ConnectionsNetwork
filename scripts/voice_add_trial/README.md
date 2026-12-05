@@ -2,7 +2,7 @@
 
 This trial decides which Claude model and effort the "add a person by voice" feature uses, and
 whether the browser's own speech recognition is good enough or the gateway should transcribe on the
-server. You record 17 sentences once (in Arabic, about 10 minutes), then one command runs the models
+server. You record 20 sentences once (in Arabic, about 12 minutes), then one command runs the models
 over them and writes a report.
 
 Everything runs on **your machine**, against a **local** Assistant Gateway and a local Postgres.
@@ -112,7 +112,7 @@ a container, with the values in `.env` (`AG_ENV=local`, `AG_DATABASE_URL`, `AG_C
 cannot reach a database on the host's `127.0.0.1`, so point its `AG_DATABASE_URL` at a Postgres the
 container can reach. The uvicorn command above avoids that.
 
-## 4. Record the 17 sentences (Chrome)
+## 4. Record the 20 sentences (Chrome)
 
 In the **main shell**, make the sentences file:
 
@@ -138,10 +138,10 @@ sentence at a time.
    **Stop** (إيقاف). The page shows what Chrome heard, and you can play your take back.
 3. Wrong take, or Chrome misheard badly because of noise: **Redo** (إعادة). Do not "fix" a
    mishearing by speaking unnaturally: the trial is measuring exactly this.
-4. **Next** / **Back** move between sentences. "3 / 17 recorded" is your progress; you can stop and
+4. **Next** / **Back** move between sentences. "3 / 20 recorded" is your progress; you can stop and
    continue in the same tab, but the takes live only in the page's memory: **do not close or reload
    the tab before saving**.
-5. When all 17 are done press **Save bundle** (حفظ الملف). Chrome downloads `bundle.json`; move it:
+5. When all 20 are done press **Save bundle** (حفظ الملف). Chrome downloads `bundle.json`; move it:
 
    ```bash
    mv ~/Downloads/bundle.json scripts/voice_add_trial/recordings/bundle.json
@@ -188,7 +188,7 @@ cheapest first, so the cheap ones are whole).
 ## 6. A first, cheap check
 
 Before the full run, try one model on the written sentences only (no bundle, so no browser
-transcripts: 17 calls, about $0.1):
+transcripts: 20 calls, about $0.1):
 
 ```bash
 uv run --project apps/api python -m scripts.voice_add_trial.run --yes --matrix haiku
@@ -228,7 +228,7 @@ how to clear it (check that no run is going, then delete the file).
 
 **Server speech (recommended when you have an OpenAI key).** Add `--speech openai` to this first
 full run to also send each recording to OpenAI's transcription through the gateway, so the report
-compares its error rate with Chrome's from the start (17 short calls, about $0.11 at the placeholder
+compares its error rate with Chrome's from the start (20 short calls, about $0.13 at the placeholder
 price). Do this only with `OPENAI_API_KEY` set in step 2, and after checking OpenAI's current
 per-minute price. Two numbers use it, and both start at the placeholder `0.006`:
 

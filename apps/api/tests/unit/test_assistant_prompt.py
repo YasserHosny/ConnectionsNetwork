@@ -333,8 +333,13 @@ def test_system_prompt_turns_spoken_emails_into_an_address_and_quotes_a_guess() 
     contacts_rule = SYSTEM_PROMPT.split("7. Contacts:")[1].split("8. Social links:")[0]
     for spoken in ("دوت", "آت", "اندرسكور", "الجيميل", "هوتميل", "ياهو"):
         assert spoken in contacts_rule, spoken
-    assert "نهى دوت علي الجيميل.com" in contacts_rule
-    assert "noha.ali@gmail.com" in contacts_rule
+    assert "سارة دوت محمود الهوتميل.com" in contacts_rule
+    assert "sara.mahmoud@hotmail.com" in contacts_rule
+    # The trial's own sentence (case 18) stays out of the prompt, so the trial measures the rule.
+    assert "نهى" not in SYSTEM_PROMPT and "noha" not in SYSTEM_PROMPT
     assert "most common spelling" in contacts_rule
+    assert "exception to rules 2 and 3" in contacts_rule
+    never_invent = SYSTEM_PROMPT.split("2. Never invent.")[1].split("3. Names:")[0]
+    assert "rule 7" in never_invent
     reply_rules = SYSTEM_PROMPT.split("# The reply")[1].split("# Output")[0]
     assert "quote the address" in reply_rules

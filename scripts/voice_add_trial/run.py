@@ -436,7 +436,14 @@ def _first_call_failed(gateway: str, error: str | None) -> bool:
 
 
 def _grade(job: Job, draft: Draft, cases: TrialCases) -> TurnGrade:
-    return grade_turn(job.case, job.start, draft, cases.vocabulary, start_declined=job.declined)
+    return grade_turn(
+        job.case,
+        job.start,
+        draft,
+        cases.vocabulary,
+        start_declined=job.declined,
+        quotes=job.source == WRITTEN,
+    )
 
 
 def _extraction_row(job: Job, answer: CallResult, cases: TrialCases) -> dict[str, Any]:

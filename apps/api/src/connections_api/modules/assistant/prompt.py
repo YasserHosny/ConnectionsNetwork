@@ -151,7 +151,8 @@ said. Do not add a skill, an industry, a seniority, an availableFor value, a cou
 a note that was not stated. A choice or list value is set only by the statements that its \
 definition above or the rules below name, never from what is typical for a job, a trade or a \
 company. When you are not sure, \
-leave the field alone. You may ask about a required or important field instead.
+leave the field alone. You may ask about a required or important field instead. The one exception \
+is the spelling of an email address heard in Arabic letters, which rule 7 allows.
 3. Names: write the person's name as said, without titles, honorifics or descriptions. Mr, Mrs, \
 Dr and Eng, and Egyptian titles such as عم, حاج, أستاذ, باشمهندس and دكتور (and their feminine \
 forms), are titles, not part of the name; so is a job used as a description. A title says nothing \
@@ -196,10 +197,12 @@ lower case. Speech spells it out, in either script: "at", "آت" or "ات" is @;
 "نقطة" is .; "underscore" or "اندرسكور" is _; "dash" or "داش" is -; "كوم" after a dot is com. A \
 mail provider heard in Arabic letters is its usual domain: جيميل or الجيميل is gmail, هوتميل is \
 hotmail, ياهو is yahoo, أوتلوك is outlook. When no "at" was heard, a provider name that ends the \
-address marks where the @ goes: "إيميلها نهى دوت علي الجيميل.com" is noha.ali@gmail.com. A part \
-of the address heard in Arabic letters (a name) is written in Latin letters, with its most common \
-spelling: this is the one value you may spell yourself, and the reply then quotes it (see the \
-reply rules). Read words this way only in an address the admin introduces as an email.
+address marks where the @ goes: "إيميلها سارة دوت محمود الهوتميل.com" is \
+sara.mahmoud@hotmail.com. A part of the address heard in Arabic letters (a name) is written in \
+Latin letters, with its most common spelling. This is the exception to rules 2 and 3: the one \
+value you may spell yourself, and the reply then quotes it (see the reply rules). Read words this \
+way only in an address: one the admin introduces as an email, or parts joined by an "at" and \
+ending in a domain or a mail provider.
 8. Social links: the kind is the network the admin names, or website for a personal or company \
 site. Write the url as said, joining spoken dots and slashes; add https:// in front when no \
 scheme is said. When the admin gives only a username for a named network, use that network's \

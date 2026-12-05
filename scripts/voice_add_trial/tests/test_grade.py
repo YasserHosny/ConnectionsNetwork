@@ -444,6 +444,21 @@ def test_reply_quotes_what_it_guessed() -> None:
     assert g.reply_not_quoted
 
 
+def test_reply_quotes_the_address_the_model_wrote_on_written_rows_only() -> None:
+    c = case_expect(reply_quotes=["noha.ali@gmail.com"])
+    wrote = {"contacts": [{"kind": "email", "value": "nuha.ali@gmail.com"}]}
+    # Its own spelling quoted back: the reply did its job, even though the value is graded wrong.
+    g = grade_turn(
+        c, FormState(), draft(reply="راجع nuha.ali@gmail.com؟", **wrote), V, start_declined=()
+    )
+    assert not g.reply_not_quoted
+    # A browser transcript may carry the address in Latin letters: nothing guessed or quoted.
+    g = grade_turn(
+        c, FormState(), draft(reply="تمام.", **wrote), V, start_declined=(), quotes=False
+    )
+    assert not g.reply_not_quoted and g.reply_ok
+
+
 def test_reply_not_asks() -> None:
     c = case_expect(reply_not_asks=["profession"])
     assert grade_turn(

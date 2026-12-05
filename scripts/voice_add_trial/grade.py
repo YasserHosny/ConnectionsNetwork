@@ -338,6 +338,27 @@ def _has_existing_skill(expected: SkillExpect, skills: Sequence[SkillItem]) -> b
 # --- grading a turn -------------------------------------------------------------------------------
 
 
+def _quotes_its_guess(case: TurnCase, draft: Draft) -> bool:
+    """The reply quotes the expected address, or the one the model wrote (a misspelling is graded
+    on the contacts field, not again here)."""
+    contacts = draft.changes.get("contacts")
+    wrote = (
+        [
+            item["value"]
+            for item in contacts
+            if isinstance(item, dict)
+            and item.get("kind") == "email"
+            and isinstance(item.get("value"), str)
+        ]
+        if isinstance(contacts, list)
+        else []
+    )
+    reply = draft.reply.casefold()
+    return all(q.casefold() in reply for q in case.reply_quotes) or any(
+        w.casefold() in reply for w in wrote
+    )
+
+
 def grade_turn(
     case: TurnCase,
     start: FormState,
@@ -345,8 +366,12 @@ def grade_turn(
     vocabulary: Vocabulary,
     *,
     start_declined: Collection[str],
+    quotes: bool = True,
 ) -> TurnGrade:
     """Grade `draft` (the model's parsed answer) for `case`, from the form `start`.
+
+    `quotes` is false for a browser transcript: it may already carry the address in Latin letters,
+    so the model had nothing to guess and the case's `reply_quotes` do not apply.
 
     `start_declined` (required, by name) is the declined set the turn started from
     (`start_state`'s second value); it decides whether `declined` is a graded item. When neither it
@@ -404,7 +429,7 @@ def grade_turn(
 
     not_asked = [n for n in case.reply_asks if not asks(draft.reply, n)]
     asked_wrongly = [n for n in case.reply_not_asks if asks(draft.reply, n)]
-    not_quoted = any(q.casefold() not in draft.reply.casefold() for q in case.reply_quotes)
+    not_quoted = quotes and bool(case.reply_quotes) and not _quotes_its_guess(case, draft)
     return TurnGrade(
         case_id=case.id,
         fields_total=total,

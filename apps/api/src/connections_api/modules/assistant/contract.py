@@ -6,9 +6,12 @@ dropped and reported by field name, never by value (a value may be personal data
 Validation is per field, against the type and limits of that `FormState` field (which come from
 people/schemas.py). The value kept is the validated (possibly rewritten) one, and it is validated
 again, so whatever `parse_draft` keeps always fits the form. A list field is all-or-nothing: it is
-kept only when every item is valid, otherwise the whole field is dropped. `None` means "clear" and
-is allowed for every changeable field. `connectedToAdmin` is the user's to set, so it counts as an
-unknown field here.
+kept only when every item is valid, otherwise the whole field is dropped. `connectedToAdmin` is the
+user's to set, so it counts as an unknown field here.
+
+The model sends every field (see prompt.OUTPUT_SCHEMA): null or [] for one it does not change, and
+the names of the fields it removes in `cleared`. `Draft.changes` holds only what changes, with
+`None` meaning "clear"; a field that has a value and is also cleared keeps the value.
 """
 
 from __future__ import annotations
@@ -93,8 +96,7 @@ def _parse_changes(
         if adapter is None:
             dropped.append(str(name))
             continue
-        if value is None:
-            changes[name] = None
+        if value is None or value == []:  # unchanged
             continue
         new: list[str] = []
         try:
@@ -113,8 +115,24 @@ def _parse_changes(
     return changes, new_skills, dropped
 
 
+def _parse_cleared(raw: list[object], changes: dict[str, object]) -> list[str]:
+    """Add a `None` for each cleared field that has no value; returns the names dropped."""
+    dropped: list[str] = []
+    for name in raw:
+        if not isinstance(name, str):
+            label = "cleared"  # not a field name, and str() of it could carry a value
+        elif name in _ADAPTERS:
+            changes.setdefault(name, None)
+            continue
+        else:
+            label = name
+        if label not in dropped:
+            dropped.append(label)
+    return dropped
+
+
 def parse_draft(output: object, vocabulary: Vocabulary) -> Draft:
-    """Check the model's `{changes, reply, declined}`. Never raises on JSON-like input."""
+    """Check the model's `{changes, cleared, reply, declined}`. Never raises on JSON-like input."""
     if not isinstance(output, Mapping):
         return Draft(dropped=[ROOT])
     draft = Draft()
@@ -124,6 +142,12 @@ def parse_draft(output: object, vocabulary: Vocabulary) -> Draft:
         draft.changes, draft.new_skills, draft.dropped = _parse_changes(raw_changes, vocabulary)
     else:
         draft.dropped.append("changes")
+
+    cleared = output.get("cleared", [])
+    if isinstance(cleared, list):
+        draft.dropped += _parse_cleared(cleared, draft.changes)
+    else:
+        draft.dropped.append("cleared")
 
     reply = output.get("reply")
     if isinstance(reply, str):

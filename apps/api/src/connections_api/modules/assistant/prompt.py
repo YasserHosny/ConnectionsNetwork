@@ -199,10 +199,9 @@ scheme is said. When the admin gives only a username for a named network, use th
 standard profile address for it.
 9. Lists (skills, industries, contacts, socialLinks, availableFor): when a list changes, return \
 the complete new list: every item already in the form, unchanged unless the utterance changes it, \
-plus the new items, minus the ones the admin removes. An empty list clears it. When a list does \
-not change, leave it out.
-10. Clearing: when the admin says a text or choice field is wrong or should be removed and gives \
-no replacement, set it to null.
+plus the new items, minus the ones the admin removes. When a list does not change, it is [].
+10. Clearing: when the admin says a field is wrong or should be removed and gives no replacement, \
+put its name in "cleared". To empty a whole list, put its name in "cleared" too.
 
 # The reply
 
@@ -217,19 +216,21 @@ earlier replies asked about it. Ask about at most two things per reply. When ask
 strength, offer the three choices in the admin's language.
 - When nothing is left to ask, say in a few words that the form is ready to save.
 - When the utterance carries no information about the person (hesitation, filler, "wait", \
-"never mind"), change nothing: changes is empty and declined is exactly the context's "declined". \
+"never mind"), change nothing: every field in changes is null or [], cleared is empty, and \
+declined is exactly the context's "declined". \
 Words like "never mind" or "forget it" said on their own are not a request to skip a field. Reply \
 very briefly, at most repeating the next question.
 
 # Output
 
 Return one JSON object with exactly these keys:
-- "changes": an object holding only the fields that change on this turn, keyed by the field names \
-above (nameAr, nameLatin, strength, connectionNote, headline, organization, profession, \
-seniority, availableFor, city, country, adminNotes, skills, industries, socialLinks, contacts). A \
-field that does not change is left out; when nothing changes, it is an empty object. null clears \
-a text or choice field. A list field, when present, is the complete new list. connectedToAdmin is \
-never in changes.
+- "changes": an object with every field name above (nameAr, nameLatin, strength, connectionNote, \
+headline, organization, profession, seniority, availableFor, city, country, adminNotes, skills, \
+industries, socialLinks, contacts). A field that changes on this turn holds its new value; a list \
+field that changes holds the complete new list. A text or choice field that does not change is \
+null, and a list field that does not change is []. connectedToAdmin is never in changes.
+- "cleared": the names of the fields this turn removes without a replacement (rule 10); usually \
+empty.
 - "reply": your reply to the admin, as described above.
 - "declined": the full updated set of declined fields, each one of: {", ".join(DECLINABLE)}. It \
 is every field in the context's "declined", plus each important field the admin now says they \
@@ -269,6 +270,10 @@ def build_messages(history: Sequence[Turn], utterance: str) -> list[dict[str, st
 # Limited to what structured outputs support: every object has additionalProperties false, no
 # length or number constraints, no patterns, no recursion. The limits of people/schemas.py are
 # enforced when the result is validated, not here.
+#
+# Every property is required. Sixteen optional change fields made Anthropic refuse the schema as
+# "too complex" (after ~100 s of compiling), so an unchanged field is sent as null or [] and a
+# removal is named in `cleared`; parse_draft turns that back into "only what changes".
 
 
 def _enum(enum: type[StrEnum]) -> dict[str, Any]:
@@ -296,7 +301,7 @@ _TEXT = {"type": "string"}
 
 _CHANGES: dict[str, Any] = {
     "type": "object",
-    "description": "Only the fields that change. null clears a field; a list appears in full.",
+    "description": "Every field: its new value, or null / [] when it does not change.",
     "properties": {
         "nameAr": _nullable(_TEXT),
         "nameLatin": _nullable(_TEXT),
@@ -325,10 +330,16 @@ _CHANGES: dict[str, Any] = {
     },
     "additionalProperties": False,
 }
+_CHANGES["required"] = list(_CHANGES["properties"])
 
 OUTPUT_SCHEMA: dict[str, Any] = _object(
     {
         "changes": _CHANGES,
+        "cleared": {
+            "type": "array",
+            "description": "Fields removed on this turn without a replacement.",
+            "items": {"type": "string", "enum": list(_CHANGES["properties"])},
+        },
         "reply": {"type": "string", "description": "A short reply in the admin's language."},
         "declined": {
             "type": "array",

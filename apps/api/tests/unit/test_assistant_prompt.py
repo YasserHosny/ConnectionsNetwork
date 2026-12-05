@@ -224,10 +224,13 @@ def test_a_blank_reply_is_left_out_so_no_empty_message_is_sent() -> None:
 # --- output schema ---------------------------------------------------------------------------
 
 
-def test_output_schema_top_level_is_changes_reply_declined() -> None:
+def test_output_schema_top_level_is_changes_cleared_reply_declined() -> None:
     assert OUTPUT_SCHEMA["type"] == "object"
-    assert set(OUTPUT_SCHEMA["properties"]) == {"changes", "reply", "declined"}
-    assert sorted(OUTPUT_SCHEMA["required"]) == ["changes", "declined", "reply"]
+    assert set(OUTPUT_SCHEMA["properties"]) == {"changes", "cleared", "reply", "declined"}
+    assert sorted(OUTPUT_SCHEMA["required"]) == ["changes", "cleared", "declined", "reply"]
+    cleared = OUTPUT_SCHEMA["properties"]["cleared"]
+    changeable = set(FormState.model_fields) - {"connectedToAdmin"}
+    assert cleared["type"] == "array" and set(cleared["items"]["enum"]) == changeable
     assert OUTPUT_SCHEMA["properties"]["reply"]["type"] == "string"
     declined = OUTPUT_SCHEMA["properties"]["declined"]
     assert declined["type"] == "array" and declined["items"]["enum"] == list(DECLINABLE)
@@ -242,12 +245,29 @@ def test_output_schema_is_structured_output_safe() -> None:
     assert "$ref" not in json.dumps(OUTPUT_SCHEMA)  # no recursion
 
 
-def test_output_schema_changes_are_the_form_fields_all_optional() -> None:
+def test_output_schema_changes_are_the_form_fields_all_required() -> None:
     changes = OUTPUT_SCHEMA["properties"]["changes"]
     assert set(changes["properties"]) == set(FormState.model_fields) - {"connectedToAdmin"}
     assert "connectedToAdmin" not in changes["properties"]
     assert "connectTo" not in changes["properties"]
-    assert not changes.get("required")
+    assert sorted(changes["required"]) == sorted(changes["properties"])
+
+
+def count_unions(node: Any) -> int:  # noqa: ANN401 - any JSON value
+    if isinstance(node, dict):
+        own = int("anyOf" in node or isinstance(node.get("type"), list))
+        return own + sum(count_unions(value) for value in node.values())
+    if isinstance(node, list):
+        return sum(count_unions(value) for value in node)
+    return 0
+
+
+def test_output_schema_stays_within_structured_output_complexity_limits() -> None:
+    # Anthropic refused the earlier schema, whose 16 change fields were all optional, with "Schema
+    # is too complex" (after ~100 s of compiling); it allows at most 16 union-typed parameters.
+    for obj in walk_objects(OUTPUT_SCHEMA):
+        assert sorted(obj.get("required", [])) == sorted(obj["properties"]), obj
+    assert count_unions(OUTPUT_SCHEMA) <= 16
 
 
 def test_output_schema_scalars_are_nullable_and_lists_are_not() -> None:

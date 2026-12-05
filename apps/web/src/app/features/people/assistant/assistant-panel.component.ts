@@ -42,12 +42,17 @@ const DEFAULT_SPEECH: AssistantSpeech = { mode: 'browser', language: null, max_s
 
 /**
  * Browser speech hears one language at a time, so the admin picks it next to the mic. Arabic is the
- * status's language (the gateway's config); English is fixed. The choice stays on this device.
+ * status's language when that is an Arabic locale (the gateway's config), else ar-EG; English is
+ * fixed. The choice stays on this device.
  */
 type SpeechLanguage = 'ar' | 'en';
 const ARABIC_SPEECH = 'ar-EG';
 const ENGLISH_SPEECH = 'en-US';
 const SPEECH_LANGUAGE_KEY = 'assistant.speechLanguage';
+
+function arabicSpeech(configured: string | null | undefined): string {
+  return configured && /^ar(-|$)/i.test(configured) ? configured : ARABIC_SPEECH;
+}
 
 function storedSpeechLanguage(): SpeechLanguage {
   try {
@@ -326,7 +331,7 @@ export class AssistantPanelComponent implements OnInit {
   /** What browser speech listens for; it applies from the next press of the mic. */
   protected readonly speechLanguage = signal<SpeechLanguage>(storedSpeechLanguage());
   protected readonly browserLanguage = computed(() =>
-    this.speechLanguage() === 'en' ? ENGLISH_SPEECH : (this.status()?.speech?.language ?? ARABIC_SPEECH),
+    this.speechLanguage() === 'en' ? ENGLISH_SPEECH : arabicSpeech(this.status()?.speech?.language),
   );
   /** Browser speech heard but not final yet; null when not speaking. */
   private readonly speech = signal<SpeechSession | null>(null);

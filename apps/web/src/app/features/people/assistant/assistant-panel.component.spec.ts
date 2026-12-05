@@ -328,11 +328,21 @@ describe('AssistantPanelComponent', () => {
       expect(mic()?.getAttribute('language')).toBe('ar-EG');
     });
 
-    it('Arabic is ar-EG when the status names no language', () => {
-      assistant.nextStatus = of({ ...AVAILABLE, speech: { mode: 'browser', language: null, max_seconds: 59 } });
+    it('Arabic is the Arabic locale the status names', () => {
+      assistant.nextStatus = of({ ...AVAILABLE, speech: { mode: 'browser', language: 'ar-SA', max_seconds: 59 } });
       create();
 
-      expect(mic()?.getAttribute('language')).toBe('ar-EG');
+      expect(mic()?.getAttribute('language')).toBe('ar-SA');
+    });
+
+    it('Arabic is ar-EG when the status names no language, or one that is not Arabic', () => {
+      for (const language of [null, 'en-US']) {
+        assistant.nextStatus = of({ ...AVAILABLE, speech: { mode: 'browser', language, max_seconds: 59 } });
+        create();
+
+        expect(mic()?.getAttribute('language')).withContext(String(language)).toBe('ar-EG');
+        fixture.destroy();
+      }
     });
 
     it('is remembered on this device for the next panel', () => {

@@ -40,6 +40,23 @@ const DEFAULT_MAX_SECONDS = 59;
 /** When the status leaves out how speech is captured: the browser's recogniser. */
 const DEFAULT_SPEECH: AssistantSpeech = { mode: 'browser', language: null, max_seconds: DEFAULT_MAX_SECONDS };
 
+/**
+ * Browser speech hears one language at a time, so the admin picks it next to the mic. Arabic is the
+ * status's language (the gateway's config); English is fixed. The choice stays on this device.
+ */
+type SpeechLanguage = 'ar' | 'en';
+const ARABIC_SPEECH = 'ar-EG';
+const ENGLISH_SPEECH = 'en-US';
+const SPEECH_LANGUAGE_KEY = 'assistant.speechLanguage';
+
+function storedSpeechLanguage(): SpeechLanguage {
+  try {
+    return localStorage.getItem(SPEECH_LANGUAGE_KEY) === 'en' ? 'en' : 'ar';
+  } catch {
+    return 'ar'; // storage blocked: Arabic, as the default
+  }
+}
+
 /** The message for each error code the assistant routes answer with (literal keys for check-i18n-keys). */
 const ERROR_KEYS: Readonly<Record<string, string>> = {
   assistant_budget_exhausted: 'person.assistant.errors.budgetExhausted',
@@ -140,10 +157,32 @@ interface SpeechSession {
           (input)="onTyped($event)"
         ></textarea>
         <div class="controls">
+          @if (!micOff() && speech.mode === 'browser') {
+            <div class="speech-language" role="group" [attr.aria-label]="'person.assistant.speechLanguage' | translate">
+              <button
+                type="button"
+                lang="ar"
+                [attr.aria-pressed]="speechLanguage() === 'ar'"
+                [disabled]="micActive()"
+                (click)="setSpeechLanguage('ar')"
+              >
+                عربي
+              </button>
+              <button
+                type="button"
+                lang="en"
+                [attr.aria-pressed]="speechLanguage() === 'en'"
+                [disabled]="micActive()"
+                (click)="setSpeechLanguage('en')"
+              >
+                English
+              </button>
+            </div>
+          }
           @if (!micOff()) {
             <ag-voice-capture
               [attr.mode]="speech.mode"
-              [attr.language]="speech.language"
+              [attr.language]="speech.mode === 'browser' ? browserLanguage() : speech.language"
               [attr.max-seconds]="speech.max_seconds || defaultMaxSeconds"
               [attr.label-start]="'person.assistant.micStart' | translate"
               [attr.label-stop]="'person.assistant.micStop' | translate"
@@ -208,6 +247,30 @@ interface SpeechSession {
       font: inherit;
       resize: vertical;
     }
+    .speech-language {
+      display: inline-flex;
+      border: 1px solid var(--mat-sys-outline);
+      border-radius: 999px;
+      overflow: hidden;
+    }
+    .speech-language button {
+      padding-block: 6px;
+      padding-inline: 12px;
+      border: 0;
+      background: transparent;
+      color: inherit;
+      font: inherit;
+      font-size: 0.875rem;
+      cursor: pointer;
+    }
+    .speech-language button[aria-pressed='true'] {
+      background: var(--mat-sys-secondary-container);
+      color: var(--mat-sys-on-secondary-container);
+    }
+    .speech-language button:disabled {
+      cursor: default;
+      opacity: 0.6;
+    }
     .controls {
       display: flex;
       flex-wrap: wrap;
@@ -259,7 +322,12 @@ export class AssistantPanelComponent implements OnInit {
   protected readonly micOff = signal(false);
   protected readonly micDenied = signal(false);
   /** The widget is listening or recording (its `data-state`). */
-  private readonly micActive = signal(false);
+  protected readonly micActive = signal(false);
+  /** What browser speech listens for; it applies from the next press of the mic. */
+  protected readonly speechLanguage = signal<SpeechLanguage>(storedSpeechLanguage());
+  protected readonly browserLanguage = computed(() =>
+    this.speechLanguage() === 'en' ? ENGLISH_SPEECH : (this.status()?.speech?.language ?? ARABIC_SPEECH),
+  );
   /** Browser speech heard but not final yet; null when not speaking. */
   private readonly speech = signal<SpeechSession | null>(null);
 
@@ -394,6 +462,15 @@ export class AssistantPanelComponent implements OnInit {
       const next = this.transcribed.get(this.nextToAdd)!;
       this.transcribed.delete(this.nextToAdd++);
       if (next) this.text.set(joinText(this.text(), next));
+    }
+  }
+
+  protected setSpeechLanguage(language: SpeechLanguage): void {
+    this.speechLanguage.set(language);
+    try {
+      localStorage.setItem(SPEECH_LANGUAGE_KEY, language);
+    } catch {
+      // Storage blocked: the choice holds for this panel only.
     }
   }
 

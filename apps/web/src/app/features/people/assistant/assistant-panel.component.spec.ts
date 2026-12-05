@@ -297,6 +297,99 @@ describe('AssistantPanelComponent', () => {
     expect(lastRequest().utterance).toBe('Sara Ali');
   });
 
+  describe('speech language switch', () => {
+    const languageSwitch = () => el().querySelector('app-assistant-panel .speech-language') as HTMLElement | null;
+    const option = (lang: string) =>
+      el().querySelector(`app-assistant-panel .speech-language button[lang="${lang}"]`) as HTMLButtonElement;
+
+    it('sits next to the mic, Arabic by default, the language from status', () => {
+      create();
+
+      expect(languageSwitch()?.getAttribute('role')).toBe('group');
+      expect(languageSwitch()?.getAttribute('aria-label')).toBe('Speech language');
+      expect(option('ar').textContent?.trim()).toBe('عربي');
+      expect(option('en').textContent?.trim()).toBe('English');
+      expect(option('ar').getAttribute('aria-pressed')).toBe('true');
+      expect(option('en').getAttribute('aria-pressed')).toBe('false');
+      expect(mic()?.getAttribute('language')).toBe('ar-EG');
+    });
+
+    it('English makes the mic listen in English, and back', () => {
+      create();
+
+      option('en').click();
+      fixture.detectChanges();
+      expect(mic()?.getAttribute('language')).toBe('en-US');
+      expect(option('en').getAttribute('aria-pressed')).toBe('true');
+      expect(option('ar').getAttribute('aria-pressed')).toBe('false');
+
+      option('ar').click();
+      fixture.detectChanges();
+      expect(mic()?.getAttribute('language')).toBe('ar-EG');
+    });
+
+    it('Arabic is ar-EG when the status names no language', () => {
+      assistant.nextStatus = of({ ...AVAILABLE, speech: { mode: 'browser', language: null, max_seconds: 59 } });
+      create();
+
+      expect(mic()?.getAttribute('language')).toBe('ar-EG');
+    });
+
+    it('is remembered on this device for the next panel', () => {
+      create();
+      option('en').click();
+      fixture.detectChanges();
+      fixture.destroy();
+
+      create();
+
+      expect(mic()?.getAttribute('language')).toBe('en-US');
+      expect(option('en').getAttribute('aria-pressed')).toBe('true');
+    });
+
+    it('ignores a stored value it does not know', () => {
+      localStorage.setItem('assistant.speechLanguage', 'fr');
+      create();
+
+      expect(mic()?.getAttribute('language')).toBe('ar-EG');
+    });
+
+    it('still switches when storage is blocked', () => {
+      spyOn(Storage.prototype, 'getItem').and.throwError('blocked');
+      spyOn(Storage.prototype, 'setItem').and.throwError('blocked');
+      create();
+
+      option('en').click();
+      fixture.detectChanges();
+
+      expect(mic()?.getAttribute('language')).toBe('en-US');
+    });
+
+    it('cannot be changed while the mic is listening', async () => {
+      create();
+
+      await micState('listening');
+      expect(option('en').disabled).toBeTrue();
+      expect(option('ar').disabled).toBeTrue();
+
+      await micState('idle');
+      expect(option('en').disabled).toBeFalse();
+    });
+
+    it('is not shown for server speech, or when the mic goes away', () => {
+      assistant.nextStatus = of({ ...AVAILABLE, speech: { mode: 'server', language: null, max_seconds: 59 } });
+      create();
+      expect(mic()).not.toBeNull();
+      expect(languageSwitch()).toBeNull();
+      fixture.destroy();
+
+      assistant.nextStatus = of(AVAILABLE);
+      create();
+      emit('unavailable', { reason: 'unsupported' });
+      expect(languageSwitch()).toBeNull();
+    });
+  });
+
   it('says so in one line when the microphone was refused', () => {
     create();
 

@@ -328,7 +328,10 @@ def test_committed_files_load() -> None:
     for name in ("local.yaml", "production.yaml"):
         cfg = load_config(CONFIG_DIR / name, FAKE_ENV)
         assert "connections" in cfg.apps
-        assert cfg.apps["connections"].use_cases["person_add"].model == "claude-haiku-4-5"
+        person_add = cfg.apps["connections"].use_cases["person_add"]
+        # Set from the model trial's report (runbook section 8).
+        assert (person_add.model, person_add.effort) == ("claude-sonnet-5-5", "medium")
+        assert "claude-sonnet-5-5" in cfg.pricing
         # Room for the API's 55 000-character turn budget (apps/api assistant/service.py).
         assert cfg.apps["connections"].use_cases["person_add"].max_input_chars == 60_000
 

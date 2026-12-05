@@ -322,5 +322,15 @@ Deferred minors from the build review, by area:
 - **Section 3's Part B items.** `provider_truncated` is handled: the API maps it to 502
   `assistant_failed`. The `parse_draft` hardening in section 3 was not part of this ledger and is
   still open (for instance, `dropped` names are not length-capped).
-- **Set `person_add` from the trial report** before turning voice add on (runbook section 8);
-  production still holds the placeholder `claude-haiku-4-5`, `low`, 2000.
+- **`person_add` is set from the trial report (2026-12-05): `claude-sonnet-5-5`, `medium`, 2000.**
+  Written sentences: Haiku 89.4% field accuracy, Sonnet low and medium 97.9%, Opus low 100%, none
+  invented. On the owner's recordings (browser Web Speech, `ar-EG`): Haiku 76.6% with 3 invented
+  values, Sonnet 83.0% with none, Opus 89.4% with 1. Sonnet medium matched low on accuracy and
+  cost (~$0.0045 a turn) with better replies. Nothing passed the 90% browser bar, and the cause is
+  speech, not the model: the fully English sentence (case 6) came out as Arabic gibberish (CER
+  100%) and a spoken email (case 13) as "نهى دوت علي الجيميل.com". Without case 6, Sonnet scores
+  92.9% on the recordings. Open: English and spoken emails by voice (a language switch on the
+  microphone, or server speech; the trial's `--speech openai` run has not been tried).
+- **Linux Chrome hears the system default input.** Web Speech ignores Chrome's own microphone
+  choice there, so a silent default (a USB device with no mic) gives "the browser heard nothing"
+  while the page's recording is fine. Worth a line in the voice-add help.

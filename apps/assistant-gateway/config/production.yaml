@@ -29,8 +29,11 @@ apps:
       warn_at: 0.8
     use_cases:
       person_add:
-        model: claude-haiku-4-5                # to be set from the model trial
-        effort: low                            # ignored by models without effort
+        # From the model trial (2026-12-05): Sonnet 5.5 medium, 97.9% on written sentences and
+        # 0 invented values; Haiku invented values from imperfect speech. Its largest answer was
+        # 608 output tokens, so 2000 leaves headroom.
+        model: claude-sonnet-5-5
+        effort: medium
         max_output_tokens: 2000
         # System prompt (~13k chars) + context (the vocabulary at ~85 chars a skill, and the form)
         # + up to 10 turns of history (2 500 chars each) + the utterance. The API trims the oldest

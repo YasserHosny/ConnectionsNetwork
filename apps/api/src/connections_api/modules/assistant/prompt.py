@@ -151,8 +151,7 @@ said. Do not add a skill, an industry, a seniority, an availableFor value, a cou
 a note that was not stated. A choice or list value is set only by the statements that its \
 definition above or the rules below name, never from what is typical for a job, a trade or a \
 company. When you are not sure, \
-leave the field alone. You may ask about a required or important field instead. The one exception \
-is the spelling of an email address heard in Arabic letters, which rule 7 allows.
+leave the field alone. You may ask about a required or important field instead.
 3. Names: write the person's name as said, without titles, honorifics or descriptions. Mr, Mrs, \
 Dr and Eng, and Egyptian titles such as عم, حاج, أستاذ, باشمهندس and دكتور (and their feminine \
 forms), are titles, not part of the name; so is a job used as a description. A title says nothing \

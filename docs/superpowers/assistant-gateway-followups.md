@@ -307,11 +307,14 @@ Plan: `docs/superpowers/plans/2026-12-03-voice-add.md`. Turning it on:
   name heard in Arabic letters in its most common Latin spelling. That is the one value the model
   may spell itself (the owner chose a best guess plus a confirmation over leaving the email out),
   so the reply quotes the address and asks the admin to check it. The trial gained cases 18-20
-  and `reply_quotes`. Two Sonnet medium runs on the 20 written cases: 96.0% and 98.0% field
-  accuracy, 0 invented; all four email cases right both times, quoted exactly when a spelling was
-  guessed. Case 14's name failed in one run only (variance); case 5's "did not ask strength" is
-  a grader gap (the reply asked "قربك منها عامل إزاي: قوي، عادي، ولا ضعيف؟", and the keywords lack
-  "قرب" and "قوي"). Cost if wrong: an email to fix by hand, flagged in the reply.
+  and `reply_quotes` (written rows only; a quote of the model's own spelling counts). The prompt's
+  example is not case 18, so the trial measures the rule. The exception is stated in rule 7 only:
+  a note about it in rule 2 ("Never invent"), in either of two wordings, made the model drop
+  stated values too (case 15's industry: 2 of 5 calls with it, 5 of 5 without). Final prompt, two
+  Sonnet medium runs on the 20 written cases: 98.0% field accuracy both times, replies 100%, 0
+  invented; all four email cases right both times. The reply also quotes an address heard in
+  Latin letters (cases 13 and 20), which is harmless. The one failure left is case 3 (a lone
+  first name). Cost if wrong: an email to fix by hand, flagged in the reply.
 
 ### Turned on in production (2026-12-05)
 

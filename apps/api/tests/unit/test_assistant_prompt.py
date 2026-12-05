@@ -339,7 +339,9 @@ def test_system_prompt_turns_spoken_emails_into_an_address_and_quotes_a_guess() 
     assert "نهى" not in SYSTEM_PROMPT and "noha" not in SYSTEM_PROMPT
     assert "most common spelling" in contacts_rule
     assert "exception to rules 2 and 3" in contacts_rule
+    # Not repeated in rule 2: any exception named there made the model drop stated values too
+    # (case 15's industry: 2 of 5 calls with a note in rule 2, 5 of 5 without, 2026-12-06).
     never_invent = SYSTEM_PROMPT.split("2. Never invent.")[1].split("3. Names:")[0]
-    assert "rule 7" in never_invent
+    assert "email" not in never_invent
     reply_rules = SYSTEM_PROMPT.split("# The reply")[1].split("# Output")[0]
     assert "quote the address" in reply_rules

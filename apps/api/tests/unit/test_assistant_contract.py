@@ -141,6 +141,15 @@ def test_a_value_wins_over_clearing_the_same_field() -> None:
     assert d.changes == {"city": "Giza"}
 
 
+def test_a_rejected_value_never_turns_into_a_clear() -> None:
+    # The form keeps its current city when the replacement is invalid, even if it is also cleared.
+    d = parse_draft(
+        {"changes": {"city": "x" * 1000}, "cleared": ["city"], "reply": "x", "declined": []}, VOCAB
+    )
+    assert d.changes == {}
+    assert d.dropped == ["city"]
+
+
 def test_cleared_unknown_and_unchangeable_names_are_dropped() -> None:
     d = parse_draft(
         {

@@ -11,12 +11,13 @@ user's to set, so it counts as an unknown field here.
 
 The model sends every field (see prompt.OUTPUT_SCHEMA): null or [] for one it does not change, and
 the names of the fields it removes in `cleared`. `Draft.changes` holds only what changes, with
-`None` meaning "clear"; a field that has a value and is also cleared keeps the value.
+`None` meaning "clear". A field the model sent a value for is never cleared, even when that value
+is dropped: the form keeps what it has rather than lose it to a rejected replacement.
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field
 from typing import Annotated, Any
 
@@ -115,14 +116,17 @@ def _parse_changes(
     return changes, new_skills, dropped
 
 
-def _parse_cleared(raw: list[object], changes: dict[str, object]) -> list[str]:
-    """Add a `None` for each cleared field that has no value; returns the names dropped."""
+def _parse_cleared(
+    raw: list[object], changes: dict[str, object], supplied: Collection[str]
+) -> list[str]:
+    """A `None` for each cleared field the model sent no value for; returns the names dropped."""
     dropped: list[str] = []
     for name in raw:
         if not isinstance(name, str):
             label = "cleared"  # not a field name, and str() of it could carry a value
         elif name in _ADAPTERS:
-            changes.setdefault(name, None)
+            if name not in supplied:
+                changes[name] = None
             continue
         else:
             label = name
@@ -138,14 +142,18 @@ def parse_draft(output: object, vocabulary: Vocabulary) -> Draft:
     draft = Draft()
 
     raw_changes = output.get("changes")
+    supplied: set[str] = set()
     if isinstance(raw_changes, Mapping):
+        supplied = {
+            name for name, value in raw_changes.items() if value is not None and value != []
+        }
         draft.changes, draft.new_skills, draft.dropped = _parse_changes(raw_changes, vocabulary)
     else:
         draft.dropped.append("changes")
 
     cleared = output.get("cleared", [])
     if isinstance(cleared, list):
-        draft.dropped += _parse_cleared(cleared, draft.changes)
+        draft.dropped += _parse_cleared(cleared, draft.changes, supplied)
     else:
         draft.dropped.append("cleared")
 

@@ -474,16 +474,21 @@ React or plain pages.
 
   ```json
   {
-    "changes": { "nameAr": "…", "profession": "…", "skills": [{"label": "Backend", "category": "technical", "level": null}], "…": "…" },
+    "changes": { "nameAr": "…", "profession": "…", "city": null, "skills": [{"label": "Backend", "category": "technical", "level": null}], "industries": [], "…": "…" },
+    "cleared": ["headline"],
     "reply": "…",
     "declined": ["profession"]
   }
   ```
 
-  - `changes` holds only the fields that change.
-  - `null` clears a field.
-  - A list field (`skills`, `industries`, `contacts`, `socialLinks`, `availableFor`) appears in full
-    when it changes, and is absent otherwise.
+  - `changes` holds every changeable field. A field that changes holds its new value; a text or
+    choice field that does not change is `null`, and a list field (`skills`, `industries`,
+    `contacts`, `socialLinks`, `availableFor`) that does not change is `[]`. A list that changes
+    appears in full.
+  - `cleared` names the fields removed without a replacement, lists included.
+  - Every property is required because Anthropic refused the first schema, with all sixteen
+    change fields optional, as "Schema is too complex". `parse_draft` turns this wire shape back
+    into "only what changes, `null` clears", which is what the API returns.
   - `declined` is the full updated set. The client keeps it and sends it back, so a declined field
     is not asked about again.
 

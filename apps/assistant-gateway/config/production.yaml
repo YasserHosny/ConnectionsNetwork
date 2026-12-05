@@ -2,7 +2,7 @@
 #
 # Secrets are never written here. Each *_env value names an environment variable.
 #
-# The dollar caps below are PLACEHOLDERS. The owner sets the real caps before launch.
+# The dollar caps below are the owner's (set 2026-12-05). Raise the Anthropic workspace limit with them.
 # The pricing table is the source of truth for cost accounting: a model or speech provider
 # with no price here is a startup error.
 
@@ -24,8 +24,10 @@ apps:
     key_hash_env: AG_CONNECTIONS_KEY_HASH      # hash of the app's bearer key
     timezone: Africa/Cairo                     # for daily and monthly periods
     budget:
-      monthly_cap_usd: 5.00                    # placeholder: the owner sets this
-      per_user_daily_cap_usd: 1.00             # placeholder: the owner sets this
+      # Set by the owner (2026-12-05): ~$0.02 per person added with Sonnet medium, so about 500
+      # people a month. The Anthropic workspace limit sits just above all caps in it ($16).
+      monthly_cap_usd: 10.00
+      per_user_daily_cap_usd: 2.00
       warn_at: 0.8
     use_cases:
       person_add:

@@ -210,8 +210,11 @@ are done and the gateway container is healthy.
 
 1. **Size `person_add` first.** Open `apps/assistant-gateway/config/production.yaml`, use case
    `person_add`, and set `model`, `effort` and `max_output_tokens` from the model trial's report
-   (`scripts/voice_add_trial/README.md` says how to read it). The file's values today are
-   placeholders (`claude-haiku-4-5`, `low`, 2000). The trial raised its own cap to 4000 because
+   (`scripts/voice_add_trial/README.md` says how to read it). It is set to `claude-sonnet-5-5`,
+   `medium`, 2000 (largest answer 608 tokens). The 2026-12-05 report made no pick: no setting
+   reached 90% on the browser transcripts, because speech failed on English and spoken emails.
+   The owner chose Sonnet medium from its written-text result (97.9%, nothing invented); see
+   `docs/superpowers/assistant-gateway-followups.md`. The trial raised its own cap to 4000 because
    thinking shares the cap, so do not copy 4000 either way: size `max_output_tokens` from the
    report's **max output tokens** column for the chosen setting, with headroom. Too low, and
    answers come back cut off (`provider_truncated`, which the API reports as a 502

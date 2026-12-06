@@ -347,6 +347,28 @@ Still to watch:
   containers.
 - The Supabase SQL editor may hold an unsaved tab with the role's `create role ... password` line;
   close it without saving.
+- **Cost per turn.** The owner's first production turn cost $0.021 against the trial's ~$0.0045:
+  the request carries the network's real vocabulary, and a session's first call writes the prompt
+  cache. At $0.02 a turn and about 4 turns a person, the $10 cap covers about 120 people a month,
+  not 500. Check a run of consecutive turns in the gateway's logs (`llm call` lines, `cost_usd`)
+  before raising the cap or trimming the vocabulary.
+
+### Accepted (2026-12-06)
+
+The owner tested voice add in production with the microphone and accepted it as done. Live:
+voice add on Add person (Sonnet 5.5 medium through the gateway, caps $10 a month and $2 a user a
+day), the عربي/English switch (V13, #23) and spoken emails (V14, #24).
+
+Not part of this feature, left for later on purpose:
+
+- search and export by voice (a new gateway use case);
+- adding someone the admin knows through another person ("connect via Mohamed");
+- server speech (OpenAI or ElevenLabs), built and configurable but never run end to end: the
+  OpenAI account's billing was not active.
+
+Known weak spots, none blocking: a lone first name ("ضيف كريم") gets a question for the full name
+instead of being filled; the trial grader misses "قرب" and "قوي" as asking about strength; and the
+deferred minors below.
 
 ### Open follow-ups
 

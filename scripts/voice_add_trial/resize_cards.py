@@ -3,7 +3,7 @@
 A phone photo is 2-6 MB and the eval use case refuses an image over `max_image_bytes` (1 500 000).
 Run it on the cards folder before the trial:
 
-    uv run --with pillow python -m scripts.voice_add_trial.resize_cards \\
+    uv run --project apps/api --with pillow python -m scripts.voice_add_trial.resize_cards \\
         scripts/voice_add_trial/cards
 
 (`--with pillow-heif` as well to open HEIC photos.) For every .jpg, .jpeg, .png, .webp, .heic and
@@ -138,7 +138,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         import PIL  # noqa: F401
     except ImportError:
-        print("Pillow is needed: run with `uv run --with pillow python -m ...`.", file=sys.stderr)
+        print(
+            "Pillow is needed: run with `uv run --project apps/api --with pillow python -m ...`.",
+            file=sys.stderr,
+        )
         return 2
     return 1 if process(args.folder) else 0
 

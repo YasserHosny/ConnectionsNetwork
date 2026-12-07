@@ -70,7 +70,10 @@ CardMode = Literal["add", "update"]
 MAX_CARD_IMAGES = 2  # the front and the back (the gateway's person_scan max_images)
 # The eval use case's max_image_bytes (assistant-gateway local.yaml): a bigger photo is a 413.
 MAX_IMAGE_BYTES = 1_500_000
-RESIZE_HINT = "uv run --with pillow python -m scripts.voice_add_trial.resize_cards <cards folder>"
+RESIZE_HINT = (
+    "uv run --project apps/api --with pillow"
+    " python -m scripts.voice_add_trial.resize_cards <cards folder>"
+)
 ANY = "any"
 EMPTY = "empty"
 # Tier names a reply may be checked for (spec 8.4): the required and the important ones.

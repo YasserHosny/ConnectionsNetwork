@@ -341,7 +341,7 @@ image over 1 500 000 bytes (the run would stop on 413s), so the runner refuses s
 front, naming the file. Pillow is not a project dependency; use it for this one step:
 
 ```bash
-uv run --with pillow python -m scripts.voice_add_trial.resize_cards scripts/voice_add_trial/cards
+uv run --project apps/api --with pillow python -m scripts.voice_add_trial.resize_cards scripts/voice_add_trial/cards
 ```
 
 For every `.jpg`, `.jpeg`, `.png`, `.webp`, `.heic` and `.heif` file directly in the folder (add

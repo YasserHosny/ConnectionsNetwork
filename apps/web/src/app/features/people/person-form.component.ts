@@ -318,7 +318,14 @@ const nameRequired = (group: AbstractControl): ValidationErrors | null =>
           (change)="importCard($event)"
         />
       }
-      <ng-container *ngTemplateOutlet="importContact" />
+      <div class="top-actions">
+        <ng-container *ngTemplateOutlet="importContact" />
+        @if (mode() === 'add' && filled() && !locked() && !done()) {
+          <button mat-button type="button" class="clear-all" [disabled]="busy()" (click)="clearAll()">
+            {{ 'person.form.clearAll' | translate }}
+          </button>
+        }
+      </div>
 
       <section class="names">
         <mat-form-field appearance="outline" subscriptSizing="dynamic">
@@ -694,6 +701,15 @@ const nameRequired = (group: AbstractControl): ValidationErrors | null =>
     .add-row {
       margin-block-start: 8px;
     }
+    .top-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .top-actions .pick-contact,
+    .top-actions .import-card {
+      flex: 1 1 12rem;
+    }
     .row-actions {
       display: flex;
       flex-wrap: wrap;
@@ -839,6 +855,8 @@ export class PersonFormComponent implements OnInit, AssistantFormHost {
   protected readonly error = signal<PersonErrorMessage | null>(null);
   protected readonly draftRestored = signal(false);
   protected readonly moreOpen = signal(false);
+  /** A new person has something in it (Clear all is offered). */
+  protected readonly filled = signal(false);
   /** Saved: Save stays disabled until the page moves on, so a second press adds nobody twice. */
   protected readonly done = signal(false);
   /** Text in a tag field that could not be added on save. */
@@ -878,6 +896,8 @@ export class PersonFormComponent implements OnInit, AssistantFormHost {
       this.apply(this.startingValue());
     }
     this.moreOpen.set(hasOptionalValues(this.currentValue()));
+    this.refreshFilled();
+    this.form.valueChanges.pipe(takeUntilDestroyed(this.destroyRef)).subscribe(() => this.refreshFilled());
     // Leaving the page or reloading mid-entry (a call, a switch to copy a number) must not lose it:
     // kept after a pause, and at once when the form goes away or the page unloads.
     this.form.valueChanges
@@ -899,7 +919,12 @@ export class PersonFormComponent implements OnInit, AssistantFormHost {
     // A card read is kept at once, even when it changed no field: Save must still attach it.
     effect(
       () => {
-        if (this.assistantPanel()?.cardUploadIds().length) untracked(() => this.keepTypedDraft());
+        if (this.assistantPanel()?.cardUploadIds().length) {
+          untracked(() => {
+            this.keepTypedDraft();
+            this.refreshFilled();
+          });
+        }
       },
       { injector: this.injector },
     );
@@ -1079,6 +1104,30 @@ export class PersonFormComponent implements OnInit, AssistantFormHost {
     this.cardProblem.set(null);
     this.moreOpen.set(true);
     this.cdr.markForCheck();
+  }
+
+  /** After a confirmation: the new person as it was opened, with nothing kept on this device. */
+  protected clearAll(): void {
+    const data: ConfirmDialogData = {
+      titleKey: 'person.form.clearAllDialog.title',
+      bodyKey: 'person.form.clearAllDialog.body',
+      confirmKey: 'person.form.clearAllDialog.confirm',
+    };
+    this.dialog
+      .open(ConfirmDialog, { data })
+      .afterClosed()
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe((confirmed: boolean | undefined) => {
+        if (confirmed !== true || this.busy() || this.locked() || this.done()) return;
+        this.discardDraft();
+        this.refreshFilled();
+        this.cdr.markForCheck();
+      });
+  }
+
+  private refreshFilled(): void {
+    const changed = JSON.stringify(this.currentValue()) !== JSON.stringify(this.startingValue());
+    this.filled.set(this.mode() === 'add' && (changed || this.cardUploads().length > 0));
   }
 
   protected discardDraft(): void {

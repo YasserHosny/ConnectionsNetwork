@@ -56,6 +56,12 @@
       "discardDraft": "Discard it",
       "locked": "This entry is locked until it is saved, so a retry sends exactly what was sent before. To change it, start over.",
       "startOver": "Start over",
+      "clearAll": "Clear all",
+      "clearAllDialog": {
+        "title": "Clear everything?",
+        "body": "The names, contact details and everything else you entered for this person are removed, here and from this device.",
+        "confirm": "Clear all"
+      },
       "startOverDialog": {
         "title": "Start over?",
         "body": "The copy of this entry kept on this device is discarded, and you can edit it again. If the earlier save did reach the server, saving again adds this person a second time.",

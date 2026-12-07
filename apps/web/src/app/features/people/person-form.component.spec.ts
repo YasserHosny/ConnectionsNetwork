@@ -841,10 +841,84 @@ describe('PersonFormComponent', () => {
     }));
   });
 
+  describe('Clear all', () => {
+    const clearAll = () => el().querySelector('button.clear-all') as HTMLButtonElement | null;
+    const dialog = () => document.querySelector('mat-dialog-container');
+    const value = (name: string) => (el().querySelector(`input[formControlName="${name}"]`) as HTMLInputElement).value;
+
+    async function until<T>(condition: () => T): Promise<NonNullable<T>> {
+      let found = condition();
+      for (let i = 0; i < 100 && !found; i++) {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        fixture.detectChanges();
+        found = condition();
+      }
+      expect(found).toBeTruthy();
+      return found as NonNullable<T>;
+    }
+
+    async function answerClearAll(answer: 'confirm' | 'cancel'): Promise<void> {
+      clearAll()!.click();
+      await until(dialog);
+      (document.querySelector(`.dialog-${answer}`) as HTMLButtonElement).click();
+      await until(() => !dialog());
+      await fixture.whenStable();
+      fixture.detectChanges();
+    }
+
+    it('shows once something is filled in on a new person, and not when editing', () => {
+      create();
+      expect(clearAll()).toBeNull();
+
+      setText('nameLatin', 'Sara Ali');
+      fixture.detectChanges();
+      expect(clearAll()).not.toBeNull();
+
+      fixture.destroy();
+      create({ mode: 'edit', draftKey: 'edit-person:7', initial: { nameLatin: 'Omar' } });
+      expect(clearAll()).toBeNull();
+    });
+
+    it('once confirmed, empties the whole form and forgets the entry kept on this device', async () => {
+      create();
+      setText('nameLatin', 'Sara Ali');
+      setText('nameAr', 'سارة علي');
+      chooseStrength('weak');
+      const first = el().querySelector('fieldset.contacts input.contact-value') as HTMLInputElement;
+      first.value = '0101 234 5678';
+      first.dispatchEvent(new Event('input'));
+      window.dispatchEvent(new Event('pagehide')); // keeps the draft now rather than after the pause
+      fixture.detectChanges();
+      expect(drafts.load('add-person')).not.toBeNull();
+
+      await answerClearAll('confirm');
+      window.dispatchEvent(new Event('pagehide'));
+
+      expect(value('nameLatin')).toBe('');
+      expect(value('nameAr')).toBe('');
+      expect(el().querySelectorAll('fieldset.contacts .row').length).toBe(1);
+      expect((el().querySelector('fieldset.contacts input.contact-value') as HTMLInputElement).value).toBe('');
+      expect(el().querySelector('mat-radio-button.mat-mdc-radio-checked')).toBeNull();
+      expect(drafts.load('add-person')).toBeNull();
+      expect(clearAll()).toBeNull();
+    });
+
+    it('asks first and, when cancelled, keeps everything', async () => {
+      create();
+      setText('nameLatin', 'Sara Ali');
+      fixture.detectChanges();
+
+      await answerClearAll('cancel');
+
+      expect(value('nameLatin')).toBe('Sara Ali');
+      expect(clearAll()).not.toBeNull();
+    });
+  });
+
   describe('importing a contact from the phone', () => {
     const giveContacts = (select: () => Promise<unknown>) =>
       Object.defineProperty(navigator, 'contacts', { configurable: true, value: { select } });
-    const atTop = (selector: string) => el().querySelector(`form > ${selector}`) as HTMLElement | null;
+    const atTop = (selector: string) => el().querySelector(`form > .top-actions > ${selector}`) as HTMLElement | null;
     const inContacts = (selector: string) => el().querySelector(`fieldset.contacts ${selector}`) as HTMLElement | null;
     const contactValues = () =>
       Array.from(el().querySelectorAll<HTMLInputElement>('fieldset.contacts input.contact-value')).map((i) => i.value);

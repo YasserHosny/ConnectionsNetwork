@@ -46,6 +46,11 @@ def test_the_card_section_update_rules() -> None:
     assert "append" in section
 
 
+def test_the_card_section_names_without_titles_and_phones_without_a_fax() -> None:
+    assert "the name as printed in each script, without titles (rule 3)" in CARD_SECTION
+    assert "every phone or mobile number (not a fax)" in CARD_SECTION
+
+
 def test_the_card_section_leaves_unclear_text_out_and_says_so() -> None:
     assert "leave it out and say so" in CARD_SECTION
 

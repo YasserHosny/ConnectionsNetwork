@@ -29,9 +29,11 @@
 # Cases 18-20 are not in the spec: spoken emails written the way browser speech (ar-EG) heard the
 # owner on 2026-12-05 (case 18 is that transcript of case 13, verbatim).
 #
-# Case 21 is not in the spec either: a person met only through their card is just_met (2026-12-07).
-# Cases 22-23 (2026-12-07) bound just_met: a number passed on by someone else sets no strength,
-# and a single meeting at which the person gave their card stays weak.
+# Case 21 is not in the spec either: only the person's card, and they may not remember the admin,
+# is just_met (2026-12-07). just_met is either only a card from the person, or a meeting after
+# which the person may not know the admin. Cases 22-23 (2026-12-07) bound it: a number passed on
+# by someone else sets no strength, and a meeting plus a card, where the person would know the
+# admin, stays weak.
 
 vocabulary:
   skills:
@@ -612,8 +614,8 @@ cases:
 
   - id: "23"
     say: "قابلته مرة واحدة في مؤتمر وادّاني الكارت، اسمه طارق."
-    # One meeting, and he gave the admin his card: weak. Nothing says he may not know the admin,
-    # so it is not just_met.
+    # JUDGEMENT: a meeting plus a card, not a card only, and nothing says he may not know who the
+    # admin is, so he would know the admin: a single meeting stays weak, not just_met.
     expect:
       nameAr: [طارق]
       nameLatin: empty
@@ -634,3 +636,5 @@ cases:
       contacts: empty
     declined: []
     reply_asks: []
+    # A meeting was said, so the admin already said how close they are: never ask it again.
+    reply_not_asks: [strength]

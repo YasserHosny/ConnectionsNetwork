@@ -28,12 +28,13 @@ and today's date. On such a turn, what is printed on the card takes the place of
 said: every rule above applies to it, and every value must be printed on the card.
 
 Into the fields:
-- nameAr and nameLatin: the name as printed in each script. When the card prints both, fill \
-both; otherwise fill only the one printed (rule 3).
+- nameAr and nameLatin: the name as printed in each script, without titles (rule 3). When the \
+card prints both, fill both; otherwise fill only the one printed.
 - profession: the job title as printed, without the employer. organization: the company or \
 employer printed. seniority: only when the title itself states it, as its definition says.
-- contacts: every phone number as kind phone; add kind whatsapp too when the card marks that \
-number as WhatsApp. Every email address as kind email. Write them as rule 7 says.
+- contacts: every phone or mobile number (not a fax) as kind phone; add kind whatsapp too when \
+the card marks that number as WhatsApp. Every email address as kind email. Write them as rule 7 \
+says.
 - socialLinks: a website, LinkedIn or other profile printed on the card (rule 8).
 - city and country: only when printed (in an address, say); never inferred.
 

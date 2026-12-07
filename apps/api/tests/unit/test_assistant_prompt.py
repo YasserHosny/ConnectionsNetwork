@@ -109,7 +109,7 @@ def test_system_prompt_names_every_form_field_and_the_output_keys() -> None:
 def test_system_prompt_strength_rule_covers_just_met() -> None:
     rule = SYSTEM_PROMPT.split("4. Strength:")[1].split("5. Skills:")[0]
     assert "just_met" in rule
-    assert "card" in rule  # the card-only case
+    assert "card" in rule  # only a card from the person: just_met
     assert "weak for a slight one" in rule  # a single meeting stays weak
     never_invent = SYSTEM_PROMPT.split("2. Never invent.")[1].split("3. Names:")[0]
     assert "just_met" not in never_invent
@@ -131,18 +131,20 @@ def test_system_prompt_rule_2_is_unchanged() -> None:
     assert SYSTEM_PROMPT.split("2. Never invent.")[1].split("3. Names:")[0] == RULE_2
 
 
-def test_system_prompt_just_met_needs_a_meeting_or_a_card_and_a_secondhand_contact_is_unset() -> (
+def test_system_prompt_just_met_is_a_card_only_or_a_meeting_unknown_and_secondhand_is_unset() -> (
     None
 ):
     rule = SYSTEM_PROMPT.split("4. Strength:")[1].split("5. Skills:")[0]
-    # just_met: the admin met them or got their card from them, and they may not know the admin.
-    assert "met the person or got their card from them" in rule
-    assert "may not know who the admin is" in rule
+    # just_met, first branch: only the person's card, from the person, and nothing more.
+    assert "they only got the person's card from them" in rule
+    # just_met, second branch: they met, and the person may not know who the admin is.
+    assert "they met the person and the person may not know who the admin is" in rule
+    # A meeting the person would remember stays weak.
+    assert "A single meeting where the person would know who the admin is stays weak." in rule
+    assert "weak for a slight one" in rule
     # Details passed on by someone else, never met and no card: no strength from that alone.
     assert "someone else passed on" in rule
-    assert "leave strength unset" in rule
-    assert "A single meeting stays weak." in rule
-    assert "weak for a slight one" in rule
+    assert "never met them or got a card from them, leave strength unset" in rule
 
 
 def test_system_prompt_asks_strength_with_four_choices() -> None:

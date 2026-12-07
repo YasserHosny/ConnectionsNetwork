@@ -87,6 +87,7 @@ def test_case_23_one_meeting_with_a_card_is_weak(committed: TrialCases) -> None:
     assert not case23.expect["strength"].or_ask
     assert case23.expect["connectionNote"].kind == "any"
     assert case23.reply_asks == []
+    assert case23.reply_not_asks == ["strength"]  # a meeting was said: never ask it again
 
 
 def test_the_vocabulary_is_the_spec_list_with_no_aliases(committed: TrialCases) -> None:

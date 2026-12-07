@@ -349,10 +349,16 @@ def test_committed_files_load() -> None:
         assert "claude-sonnet-5-5" in cfg.pricing
         # Room for the API's 55 000-character turn budget (apps/api assistant/service.py).
         assert cfg.apps["connections"].use_cases["person_add"].max_input_chars == 60_000
+        # Card scan is a second use case of the same app; only it takes images.
+        assert person_add.max_images == 0
+        person_scan = cfg.apps["connections"].use_cases["person_scan"]
+        assert person_scan.max_images == 2
+        assert person_scan.max_image_bytes == 1_500_000
 
     local = load_config(CONFIG_DIR / "local.yaml", FAKE_ENV)
     assert set(local.apps) == {"connections", "connections-trial"}
     assert local.apps["connections-trial"].use_cases["eval"].model == "per-request"
+    assert local.apps["connections-trial"].use_cases["eval"].max_images == 2
     production = load_config(CONFIG_DIR / "production.yaml", FAKE_ENV)
     assert set(production.apps) == {"connections"}
     # The owner's caps; the Anthropic workspace limit ($16) sits just above them and the trial's.

@@ -40,6 +40,18 @@ apps:
         speech: {mode: browser, language: ar-EG}
         max_audio_seconds: 60
 
+      person_scan:
+        # Card scan: a photo of a business card (up to 2 images, 1.5 MB each) becomes a draft
+        # person. Shares the app's monthly and per-user caps. Model and effort are placeholders
+        # until the card trial (docs/superpowers/specs/2026-12-07-card-scan-design.md) sets them.
+        model: claude-sonnet-5-5
+        effort: medium
+        max_output_tokens: 2000
+        max_input_chars: 60000
+        max_images: 2
+        max_image_bytes: 1500000
+        speech: {mode: browser, language: ar-EG}   # unused: card scan takes no speech
+
   connections-trial:                           # the model trial: own key, own cap
     key_hash_env: AG_TRIAL_KEY_HASH
     timezone: Africa/Cairo
@@ -49,4 +61,5 @@ apps:
         model: per-request                     # the trial may name any priced model
         speech: {mode: server, provider: per-request}
         max_output_tokens: 4000                # thinking shares it; the trial reports the most used
+        max_images: 2                          # the card trial sends card photos
         max_audio_seconds: 60

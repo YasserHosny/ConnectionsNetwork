@@ -352,6 +352,16 @@ Plan: `docs/superpowers/plans/2026-12-03-voice-add.md`. Turning it on:
   - *Open, the owner's decision.* The Arabic button label "مسح كارت" may read as "erase a card"
     (مسح can mean wipe). Suggested: "صوّر كارت" (photograph a card). It stays as is until the
     owner chooses.
+  - *Open: card photos a failed delete leaves behind.* Log redaction masks digit runs, so the
+    UUIDs in the prefix that `card objects delete failed` logs cannot be read back, and nothing
+    retries that delete. For now the reconciliation query in `docs/operations/backup-restore.md`
+    finds such folders by hand. Later: log the ids in a form the redaction filter passes, or keep
+    failed deletes in a durable retry table that a sweep works through.
+  - *For the v0.3 members work.* A member can read the `admin_notes` of the people they created
+    (RLS is per row, not per column; see the note in migration `20261119000005`). A card scan now
+    puts the card's ID block (national ID, date of birth, blood type) into `admin_notes`, so a
+    member who reads a person they created would see it. Decide before members get API access to
+    people: hide `admin_notes` from members in the API, or keep the ID block somewhere else.
 
 ### Turned on in production (2026-12-05)
 

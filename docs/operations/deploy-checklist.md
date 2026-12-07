@@ -117,7 +117,9 @@ the merge deploys the API at once, and the deploy workflow never runs migrations
 current example is the card-scan release: `20261207000002_person_cards.sql` (the `card_upload` and
 `person_card` tables) and `20261207000003_person_cards_bucket.sql` (the private `person-cards`
 storage bucket) must both show as applied remotely before the merge. If the API goes live first,
-a card scan or a card save fails, because the tables and the bucket do not exist yet. After the
+a card scan or a card save fails, because the tables and the bucket do not exist yet, and so does
+deleting any person: the delete reads `person_card` to find the person's card photos, so it answers
+HTTP 500 until the table exists. After the
 migrations, open the Supabase dashboard (Storage) and check that the `person-cards` bucket exists
 and is **private** (not public; image/jpeg only, 1.5 MB limit). The earlier example was
 `20261207000001_just_met_strength.sql` (the fourth strength, `just_met`): if the API goes live
@@ -437,6 +439,14 @@ what trips):
 
 Last, the product smoke: sign in as the admin with TOTP, add a person, create a contributor link,
 use it in a private window. (Do not send a link to anyone else yet: step 11 comes first.)
+
+Card scan, once `SUPABASE_STORAGE_KEY` is set (step 9): scan a card on Add person and save; the
+person's page shows the card's thumbnail; a scan from that page fills empty fields and replaces
+others, and clears none. Then delete that test person and, in the Supabase dashboard (Storage,
+`person-cards`, the network's folder), check that the person's folder is gone or empty. The API
+finds the files to delete by listing the folder, and it takes an entry without an `id` to be a
+sub-folder; if Storage ever lists folders differently, the delete succeeds but the photos stay.
+A folder left behind here means exactly that: stop and report it before anyone scans a real card.
 
 ## 11. Before sending the first contributor link: back up and run the restore drill
 

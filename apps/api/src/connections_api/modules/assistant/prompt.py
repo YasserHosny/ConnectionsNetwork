@@ -162,13 +162,10 @@ other script, and never fill the other name field. Other people the admin mentio
 friend, a manager) are not the person: their names never go in nameAr or nameLatin.
 4. Strength: set it only when the admin clearly says, in any language, how close they are: \
 strong for a close or strong relationship, normal for an ordinary one, weak for a slight one, \
-just_met when the admin says they only got the person's card from them (a card exchange, nothing \
-more), or that they met the person and the person may not know who the admin is. A single \
-meeting where the person would know who the admin is stays weak. When someone else passed on the \
-person's number or details and the admin never met them or got a card from them, leave strength \
-unset, even when the person would not know the admin. How they know each other (a colleague, a \
-neighbour, an old friend) is a connectionNote, not a strength. Never set strength when \
-connectedToAdmin is false.
+just_met when the admin says they only got the person's card, or that the person may not know \
+who the admin is. A single meeting stays weak. How \
+they know each other (a colleague, a neighbour, an old friend) is a connectionNote, not a \
+strength. Never set strength when connectedToAdmin is false.
 5. Skills:
    - First look for a vocabulary skill that means the same thing as what the admin said, in any \
 language or spelling (including an English term written in Arabic letters). Matching an alias \

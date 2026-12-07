@@ -44,8 +44,8 @@ def case(
 
 def test_committed_cases_load_and_match_the_spec_count(committed: TrialCases) -> None:
     # The spec's 17, then 18-20: spoken emails as the browser hears them (2026-12-06), then 21:
-    # a card only, the Just met strength; 22-23: a secondhand contact and a single meeting with a
-    # card, neither of which is Just met (2026-12-07).
+    # a card only, the Just met strength; 22-23: a secondhand contact the person would not know the
+    # admin of (Just met), and a single meeting with a card (weak or Just met) (2026-12-07).
     assert len(committed.cases) == 23
     assert [x.say for x in committed.cases][0].startswith("ضيف أحمد سمير")
     assert [x.id for x in committed.cases] == [str(n) for n in range(1, 24)]
@@ -68,22 +68,24 @@ def test_case_21_a_card_only_is_just_met_and_asks_nothing(committed: TrialCases)
     assert case21.reply_asks == []
 
 
-def test_case_22_a_secondhand_contact_leaves_strength_unset_and_asks_it(
+def test_case_22_a_secondhand_contact_who_will_not_know_the_admin_is_just_met(
     committed: TrialCases,
 ) -> None:
     case22 = {c.id: c for c in committed.cases}["22"]
     assert case22.say == "زميلي إداني رقم سارة، وهي مش هتعرفني."
     assert case22.expect["nameAr"].values == ("سارة",)
-    assert case22.expect["strength"].kind == "empty"
+    assert case22.expect["strength"].values == ("just_met",)
+    assert not case22.expect["strength"].or_ask
     assert case22.expect["contacts"].kind == "empty"  # no number was said
-    assert case22.reply_asks == ["strength"]
+    assert case22.reply_asks == []
+    assert case22.reply_not_asks == ["strength"]  # she would not know the admin was said
 
 
-def test_case_23_one_meeting_with_a_card_is_weak(committed: TrialCases) -> None:
+def test_case_23_one_meeting_with_a_card_is_weak_or_just_met(committed: TrialCases) -> None:
     case23 = {c.id: c for c in committed.cases}["23"]
     assert case23.say == "قابلته مرة واحدة في مؤتمر وادّاني الكارت، اسمه طارق."
     assert case23.expect["nameAr"].values == ("طارق",)
-    assert case23.expect["strength"].values == ("weak",)
+    assert case23.expect["strength"].values == ("weak", "just_met")
     assert not case23.expect["strength"].or_ask
     assert case23.expect["connectionNote"].kind == "any"
     assert case23.reply_asks == []

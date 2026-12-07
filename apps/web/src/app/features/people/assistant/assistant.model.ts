@@ -67,6 +67,11 @@ export interface AssistantFormHost {
   readonly assistantLocked: Signal<boolean>;
   /** Bumped each time the form is reset (Discard, Start over): the conversation starts again. */
   readonly assistantResets: Signal<number>;
+  /**
+   * The ids of the card uploads the assistant has read (`card_upload_id`), in order, for the page
+   * to attach to the person once Save succeeds. Empty after a reset.
+   */
+  cardUploads(): readonly string[];
 }
 
 export interface PersonDraftRequest {

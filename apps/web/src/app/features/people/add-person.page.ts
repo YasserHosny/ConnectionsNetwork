@@ -1,14 +1,15 @@
-import { ChangeDetectionStrategy, Component, inject, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, DestroyRef, inject, signal, viewChild } from '@angular/core';
 import { MatButtonModule } from '@angular/material/button';
 import { Router, RouterLink } from '@angular/router';
 import { TranslatePipe } from '@ngx-translate/core';
 import type { CreatePersonResponse, DuplicateCheckRequest, DuplicateHint } from '@connections/domain-types';
-import { type Observable, catchError, of, switchMap, throwError } from 'rxjs';
+import { type Observable, catchError, concatMap, from, map, of, switchMap, throwError, toArray } from 'rxjs';
 
 import { ApiClient, ApiError, toApiError } from '../../core/api.client';
 import { AuthService } from '../../core/auth.service';
 import { IsolatePipe } from '../../core/bidi';
 import { MATCHED_ON_KEYS, type PersonFormValue, toNewPersonRequest } from './person-form.model';
+import { CardsService } from './cards/cards.service';
 import { PersonFormComponent } from './person-form.component';
 
 /**
@@ -20,6 +21,10 @@ import { PersonFormComponent } from './person-form.component';
  * values saves anyway. A check that fails never blocks the save. When the create response still
  * reports possible duplicates the page stays, listing them; otherwise it goes to the new person,
  * which then offers to add another.
+ *
+ * Cards the assistant read are attached to the person after the save, one after the other. The
+ * save never fails because of a card: one that cannot be attached is reported (here, or on the
+ * person's page) and the admin goes on.
  */
 @Component({
   selector: 'app-add-person-page',
@@ -46,6 +51,9 @@ import { PersonFormComponent } from './person-form.component';
     @if (created(); as result) {
       <section class="saved">
         <p role="status">{{ 'person.saved' | translate: { name: (result.person.display_name | isolate) } }}</p>
+        @if (attachFailed()) {
+          <p class="attach-failed" role="alert">{{ 'person.assistant.scan.attachFailed' | translate }}</p>
+        }
 
         <div class="duplicates">
           <h2>{{ 'person.duplicates.title' | translate }}</h2>
@@ -79,6 +87,10 @@ import { PersonFormComponent } from './person-form.component';
       flex-direction: column;
       gap: 16px;
       max-inline-size: 640px;
+    }
+    .attach-failed {
+      margin: 0;
+      color: var(--mat-sys-error);
     }
     .precheck {
       max-inline-size: 640px;
@@ -116,10 +128,20 @@ export class AddPersonPage {
   private readonly api = inject(ApiClient);
   private readonly auth = inject(AuthService);
   private readonly router = inject(Router);
+  private readonly cards = inject(CardsService);
+  private readonly form = viewChild(PersonFormComponent);
+  /** The page was left while cards were still being attached: it does not move on afterwards. */
+  private left = false;
+
+  constructor() {
+    inject(DestroyRef).onDestroy(() => (this.left = true));
+  }
 
   protected readonly created = signal<CreatePersonResponse | null>(null);
   /** People who already have a typed number, email or link: shown before anything is saved. */
   protected readonly precheckHints = signal<DuplicateHint[]>([]);
+  /** A scanned card could not be attached to the person just saved (the person was saved). */
+  protected readonly attachFailed = signal(false);
   /** The values those hints were shown for: Save with the same values again means "save anyway". */
   private warnedFor: string | null = null;
 
@@ -165,6 +187,7 @@ export class AddPersonPage {
   /** A fresh form for the next person: the last one's warning and its confirmation do not carry over. */
   protected startAnother(): void {
     this.created.set(null);
+    this.attachFailed.set(false);
     this.precheckHints.set([]);
     this.warnedFor = null;
   }
@@ -175,11 +198,35 @@ export class AddPersonPage {
 
   protected onSaved(result: unknown): void {
     const response = result as CreatePersonResponse;
+    const uploads = this.form()?.cardUploads() ?? [];
+    if (!uploads.length) {
+      this.finish(response, false);
+      return;
+    }
+    // One after the other, each attempt on its own: a card that fails does not stop the next.
+    // Not cancelled when the page goes: the person is saved, and an upload left unattached is
+    // swept after a day.
+    from(uploads)
+      .pipe(
+        concatMap((uploadId) =>
+          this.cards.attach(response.person.id, uploadId).pipe(
+            map(() => true),
+            catchError(() => of(false)),
+          ),
+        ),
+        toArray(),
+      )
+      .subscribe((attached) => this.finish(response, attached.includes(false)));
+  }
+
+  private finish(response: CreatePersonResponse, attachFailed: boolean): void {
+    if (this.left) return;
     if (response.possible_duplicates.length) {
+      this.attachFailed.set(attachFailed);
       this.created.set(response);
     } else {
       void this.router.navigateByUrl(`/people/${encodeURIComponent(response.person.id)}`, {
-        state: { justAdded: true },
+        state: attachFailed ? { justAdded: true, cardAttachFailed: true } : { justAdded: true },
       });
     }
   }

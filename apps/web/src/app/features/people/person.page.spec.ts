@@ -151,6 +151,28 @@ describe('PersonPage', () => {
       expect(banner.textContent).toContain('Add another person');
     });
 
+    it('says when the scanned card could not be attached', async () => {
+      const navigated = router.navigateByUrl('/people/p-7', { state: { justAdded: true, cardAttachFailed: true } });
+      (await until(() => http.match('/api/v1/people/p-7')[0])).flush(PERSON);
+      http.expectOne('/api/v1/people/p-7/paths?k=4').flush(PATHS);
+      await navigated;
+      await settle();
+
+      const notice = el().querySelector('.card-attach-failed') as HTMLElement;
+      expect(notice.getAttribute('role')).toBe('alert');
+      expect(notice.textContent).toContain("The person was saved, but the card wasn't attached.");
+    });
+
+    it('does not mention a card when none failed', async () => {
+      const navigated = router.navigateByUrl('/people/p-7', { state: { justAdded: true } });
+      (await until(() => http.match('/api/v1/people/p-7')[0])).flush(PERSON);
+      http.expectOne('/api/v1/people/p-7/paths?k=4').flush(PATHS);
+      await navigated;
+      await settle();
+
+      expect(el().querySelector('.card-attach-failed')).toBeNull();
+    });
+
     it('is not offered when the person is simply opened', async () => {
       await open();
 

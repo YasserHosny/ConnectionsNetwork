@@ -89,6 +89,9 @@ const PATH_COUNT = 4;
               <span>{{ 'person.saved' | translate: { name: (p.display_name | isolate) } }}</span>
               <a mat-stroked-button routerLink="/add">{{ 'person.duplicates.addAnother' | translate }}</a>
             </p>
+            @if (cardAttachFailed()) {
+              <p class="card-attach-failed" role="alert">{{ 'person.assistant.scan.attachFailed' | translate }}</p>
+            }
           }
           <header class="header">
             <h1 dir="auto">{{ p.display_name }}</h1>
@@ -292,6 +295,10 @@ const PATH_COUNT = 4;
     }
   `,
   styles: `
+    .card-attach-failed {
+      margin-block: 0 16px;
+      color: var(--mat-sys-error);
+    }
     .just-added {
       display: flex;
       flex-wrap: wrap;
@@ -482,6 +489,8 @@ export class PersonPage {
   });
 
   protected readonly justAdded = signal(false);
+  /** The quick add saved the person but could not attach the card it scanned. */
+  protected readonly cardAttachFailed = signal(false);
 
   constructor() {
     inject(ActivatedRoute)
@@ -493,7 +502,9 @@ export class PersonPage {
       .subscribe((id) => {
         this.id.set(id);
         // Arrived from a quick add: offer the next one (not after a reload, or opening it later).
-        this.justAdded.set(this.router.currentNavigation()?.extras.state?.['justAdded'] === true);
+        const state = this.router.currentNavigation()?.extras.state;
+        this.justAdded.set(state?.['justAdded'] === true);
+        this.cardAttachFailed.set(state?.['cardAttachFailed'] === true);
         this.load();
       });
   }

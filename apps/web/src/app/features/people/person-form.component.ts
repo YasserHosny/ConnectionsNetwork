@@ -10,6 +10,7 @@ import {
   input,
   output,
   signal,
+  viewChild,
   viewChildren,
 } from '@angular/core';
 import {
@@ -645,6 +646,7 @@ export class PersonFormComponent implements OnInit, AssistantFormHost {
   private readonly destroyRef = inject(DestroyRef);
   private readonly dialog = inject(MatDialog);
   private readonly tagInputs = viewChildren(TagInputComponent);
+  private readonly assistantPanel = viewChild(AssistantPanelComponent);
   /** This submission's Idempotency-Key, from the first attempt until it succeeds. */
   private idempotencyKey: string | null = null;
   /** The create that failed, exactly as it was sent: what Retry resends while `locked`. */
@@ -774,6 +776,14 @@ export class PersonFormComponent implements OnInit, AssistantFormHost {
       window.removeEventListener('pagehide', flush);
       flush();
     });
+  }
+
+  /**
+   * The card uploads the assistant read, for the page to attach once the save succeeds (the panel
+   * keeps them: the form only reports them). None when the assistant is not shown.
+   */
+  cardUploads(): readonly string[] {
+    return this.assistantPanel()?.cardUploadIds() ?? [];
   }
 
   /** The form as it stands, for the assistant (blank rows included: the panel drops them). */

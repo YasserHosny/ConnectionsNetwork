@@ -110,7 +110,20 @@
         "audioTooLong": "That recording is too long. Try a shorter one.",
         "audioTooLarge": "That recording is too large. Try a shorter one.",
         "unsupportedAudio": "That recording's format isn't supported. You can type instead.",
+        "cardTooLarge": "That card photo is too large. Take it again.",
+        "cardsUnavailable": "Card scanning isn't available right now.",
         "generic": "Something went wrong with the assistant. Try again."
+      },
+      "scan": {
+        "button": "Scan card",
+        "addBack": "Add the back",
+        "read": "Read card",
+        "reading": "Reading…",
+        "remove": "Remove this photo",
+        "front": "Front of the card",
+        "back": "Back of the card",
+        "unsupported": "This photo format isn't supported",
+        "attachFailed": "The person was saved, but the card wasn't attached. Try again from their page."
       }
     },
     "strength": {

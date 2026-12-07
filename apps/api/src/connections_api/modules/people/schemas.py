@@ -25,6 +25,7 @@ class Strength(StrEnum):
     strong = "strong"
     normal = "normal"
     weak = "weak"
+    just_met = "just_met"
 
 
 class SkillLevel(StrEnum):

@@ -32,7 +32,7 @@ class SearchResult(BaseModel):
     is_stale: bool
     # Owner first, target last; empty when the person cannot be reached from the owner.
     path: list[PathNode]
-    # Total path weight (strong 1, normal 2, weak 3); null when unreachable.
+    # Total path weight (strong 1, normal 2, weak 3, just_met 4); null when unreachable.
     cost: int | None
     # Hops on the path (people on it minus one); 0 when unreachable.
     steps: int

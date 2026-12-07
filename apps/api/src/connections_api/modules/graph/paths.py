@@ -2,7 +2,7 @@
 
 Pure and DB-free: callers load the edges, `build_graph` them, then ask for paths.
 
-Strength weights (global constraints): strong = 1, normal = 2, weak = 3.
+Strength weights (global constraints): strong = 1, normal = 2, weak = 3, just_met = 4.
 
 Ordering of paths to the same node, everywhere in this module: lower cost, then fewer
 hops, then the lexicographically smaller sequence of `str(uuid)`. That order is total over
@@ -23,7 +23,12 @@ Edge = tuple[UUID, UUID, Strength]
 # Undirected adjacency map: node -> {neighbour: edge weight}.
 Graph = dict[UUID, dict[UUID, int]]
 
-WEIGHTS: dict[Strength, int] = {Strength.strong: 1, Strength.normal: 2, Strength.weak: 3}
+WEIGHTS: dict[Strength, int] = {
+    Strength.strong: 1,
+    Strength.normal: 2,
+    Strength.weak: 3,
+    Strength.just_met: 4,
+}
 
 
 @dataclass(frozen=True)

@@ -12,7 +12,7 @@ export type IsoDateTime = string;
 
 // -- value sets (global constraints; also the database enums) -----------------------------------
 
-export const STRENGTHS = ['strong', 'normal', 'weak'] as const;
+export const STRENGTHS = ['strong', 'normal', 'weak', 'just_met'] as const;
 export type Strength = (typeof STRENGTHS)[number];
 
 export const SKILL_LEVELS = ['basic', 'good', 'expert'] as const;
@@ -258,7 +258,7 @@ export interface SearchResult {
   is_stale: boolean;
   /** Owner first, target last; empty when the person cannot be reached from the owner. */
   path: PathNode[];
-  /** Total path weight (strong 1, normal 2, weak 3); null when unreachable. */
+  /** Total path weight (strong 1, normal 2, weak 3, just_met 4); null when unreachable. */
   cost: number | null;
   /** Hops on the path (people on it minus one); 0 when unreachable. */
   steps: number;

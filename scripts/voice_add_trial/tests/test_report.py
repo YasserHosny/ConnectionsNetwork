@@ -729,3 +729,17 @@ def test_voice_rows_and_card_rows_are_picked_apart(tmp_path: Path) -> None:
 def test_a_run_without_cards_has_no_card_sections(tmp_path: Path) -> None:
     text = write(results_where(haiku=dict()), tmp_path).read_text(encoding="utf-8")
     assert "Card" not in text
+
+
+def test_a_voice_case_added_since_the_run_does_not_hold_the_card_pick() -> None:
+    doc = card_results(haiku=dict(), sonnet_low=dict(cost="0.004"))
+    doc["regraded"] = {"added": ["24"], "unmeasured": ["24"], "removed": [], "inputs_changed": []}
+    summary = summarise(doc)
+    assert pick_cards(summary).choice == SETTINGS["haiku"]
+    assert all(r.not_run == 0 for r in summary.extraction.values())
+
+
+def test_a_voice_case_added_since_the_run_still_holds_the_voice_pick() -> None:
+    doc = results_where(haiku=dict())
+    doc["regraded"] = {"added": ["24"], "unmeasured": ["24"], "removed": [], "inputs_changed": []}
+    assert pick(summarise(doc)).choice is None

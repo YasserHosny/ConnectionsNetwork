@@ -394,7 +394,14 @@ def summarise(results: Mapping[str, Any]) -> Summary:
     }
     unmeasured = _unmeasured(results)
     extraction = {
-        k: _extraction_row(k, groups[k], expected.get(k[2]), cer_of, unmeasured) for k in keys
+        k: _extraction_row(
+            k,
+            groups[k],
+            expected.get(k[2]),
+            cer_of,
+            unmeasured if k[2] in (WRITTEN, BROWSER) else (),
+        )
+        for k in keys
     }
 
     by_provider: dict[str, list[Mapping[str, Any]]] = {}

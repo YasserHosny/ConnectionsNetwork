@@ -68,6 +68,9 @@ CASES_PATH = Path(__file__).with_name("cases.yaml")
 ExpectKind = Literal["values", "contains", "empty", "any"]
 CardMode = Literal["add", "update"]
 MAX_CARD_IMAGES = 2  # the front and the back (the gateway's person_scan max_images)
+# The eval use case's max_image_bytes (assistant-gateway local.yaml): a bigger photo is a 413.
+MAX_IMAGE_BYTES = 1_500_000
+RESIZE_HINT = "uv run --with pillow python -m scripts.voice_add_trial.resize_cards <cards folder>"
 ANY = "any"
 EMPTY = "empty"
 # Tier names a reply may be checked for (spec 8.4): the required and the important ones.
@@ -246,6 +249,11 @@ def _card_images(case_id: str, names: list[str], folder: Path) -> list[Path]:
             data = path.read_bytes()
         except OSError:
             raise CasesError(f"case {case_id}: image {name!r} cannot be read ({path})") from None
+        if len(data) > MAX_IMAGE_BYTES:
+            raise CasesError(
+                f"case {case_id}: image {name!r} is {len(data):,} bytes, over the gateway's "
+                f"{MAX_IMAGE_BYTES:,}: resize the photos with `{RESIZE_HINT}`"
+            )
         try:
             jpeg_size(data)
         except NotAJpeg:

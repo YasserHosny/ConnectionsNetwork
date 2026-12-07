@@ -336,6 +336,22 @@ gateway and on to Anthropic when you run with `--yes`, and nowhere else; `out/re
 hash of them, never the images, but it does keep what each model read from the cards (the parsed
 answers), so treat `out/` like the photos.
 
+**Resize the photos first.** A phone photo is 2-6 MB, and the gateway's eval use case refuses an
+image over 1 500 000 bytes (the run would stop on 413s), so the runner refuses such a photo up
+front, naming the file. Pillow is not a project dependency; use it for this one step:
+
+```bash
+uv run --with pillow python -m scripts.voice_add_trial.resize_cards scripts/voice_add_trial/cards
+```
+
+For every `.jpg`, `.jpeg`, `.png`, `.webp`, `.heic` and `.heif` file directly in the folder (add
+`--with pillow-heif` for HEIC) it writes a JPEG with the longest side at most 1600 px, the EXIF
+orientation applied and a white background behind any transparency, trying quality 85, 75, 65 and
+55 and shrinking by x0.8 until it is within the limit. A JPEG already small enough is left alone,
+any other JPEG is replaced in place, and another type becomes `<name>.jpg` beside the original.
+It prints only file names and sizes and touches nothing outside the folder. Name the files in
+`cards.yaml` after the converted `.jpg`.
+
 **`cards.yaml`.** The same format as `cases.yaml` (a `vocabulary` and `cases` with an `expect` per
 form field), with `images` instead of `say`. [`cards.example.yaml`](cards.example.yaml) is a
 fictional case showing every field. In short:
@@ -343,8 +359,8 @@ fictional case showing every field. In short:
 ```yaml
 vocabulary: {skills: [], industries: []}
 cases:
-  - id: karim-business
-    images: [karim-front.jpg, karim-back.jpg]   # relative to this folder; JPEG; one or two
+  - id: card-01
+    images: [card-01-front.jpg, card-01-back.jpg]   # relative to this folder; JPEG; one or two
     mode: add                                   # or update, with start_from: a saved person
     expect:
       nameLatin: ["Karim Samir"]
@@ -354,7 +370,8 @@ cases:
       # card: the model must not invent it) or `any`
 ```
 
-A card case has no `say` and no `history_reply`. For `mode: update`, `start_from` names an earlier
+Give cards neutral ids (`card-01`, `business-ar-1`), not a real person's name: case ids and field
+names appear in `report.md`. A card case has no `say` and no `history_reply`. For `mode: update`, `start_from` names an earlier
 case whose `expect` is the person already saved (it can be a case without photos: it is never
 sent, it only gives the update its start). A photo that is missing, or not a JPEG, stops the run
 before any call, naming the case and file.

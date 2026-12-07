@@ -11,6 +11,7 @@ import json
 import re
 import socket
 from collections.abc import Callable
+from datetime import date
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -1029,8 +1030,10 @@ def cards_file(tmp_path: Path, *, mode: str = "add") -> Path:
     return path
 
 
-def card_jobs(cards: Path, matrix: str = "haiku") -> list[run_module.Job]:
-    return run_module._plan(CASES, {}, run_module._matrix(matrix), load_cases(cards))
+def card_jobs(
+    cards: Path, matrix: str = "haiku", today: date | None = None
+) -> list[run_module.Job]:
+    return run_module._plan(CASES, {}, run_module._matrix(matrix), load_cases(cards), today)
 
 
 def test_a_card_case_plans_one_card_job_per_setting(tmp_path: Path) -> None:
@@ -1138,7 +1141,26 @@ def test_a_bad_cards_file_exits_2(
 
 def test_the_card_input_hash_ignores_the_date_and_follows_the_photos(tmp_path: Path) -> None:
     path = cards_file(tmp_path)
-    first = card_jobs(path)[-1].input_sha256()
-    assert first == card_jobs(path)[-1].input_sha256()
+    first = card_jobs(path, today=date(2026, 12, 7))[-1].input_sha256()
+    # Another day: the message's text changes, the hash does not.
+    other_day = card_jobs(path, today=date(2027, 1, 9))[-1]
+    assert "2027-01-09" in other_day.messages[0]["content"][-1]["text"]
+    assert other_day.input_sha256() == first
     (path.parent / "back.jpg").write_bytes(jpeg(1200, 801))
     assert card_jobs(path)[-1].input_sha256() != first
+
+
+def test_nothing_the_run_writes_or_prints_holds_a_photo(
+    run: Runner, fake: FakeGateway, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fake.output = CARD_OUTPUT
+    cards = cards_file(tmp_path)
+    run("--yes", "--cards", str(cards), "--cards-only")
+    out = capsys.readouterr()
+    written = [tmp_path / "results.json", tmp_path / "report.md"]
+    seen = out.out + out.err + "".join(p.read_text(encoding="utf-8") for p in written)
+    for photo in (FRONT, BACK):
+        encoded = base64.b64encode(photo).decode("ascii")
+        assert encoded not in seen and encoded[:24] not in seen
+    # ...while the request did carry them, so the check above is not vacuous.
+    assert base64.b64encode(FRONT).decode("ascii") in json.dumps(fake.llm_bodies)

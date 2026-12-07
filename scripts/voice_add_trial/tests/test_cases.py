@@ -447,3 +447,17 @@ def test_the_committed_example_shows_the_format_and_loads(tmp_path: Path) -> Non
     cards = load_cases(copy)
     assert [c.is_card for c in cards.cases] == [True]
     assert cards.cases[0].images == [tmp_path / "front.jpg", tmp_path / "back.jpg"]
+
+
+def test_a_photo_over_the_gateways_limit_is_refused_with_the_resize_command(
+    write_cases: Writer, photos: Path
+) -> None:
+    (photos / "front.jpg").write_bytes(jpeg() + bytes(1_500_000))
+    with pytest.raises(CasesError, match=r"case c1.*front\.jpg.*1,500,000.*resize_cards"):
+        load_cases(write_cases([card_case()]))
+
+
+def test_a_photo_at_the_limit_is_accepted(write_cases: Writer, photos: Path) -> None:
+    data = jpeg()
+    (photos / "front.jpg").write_bytes(data + bytes(1_500_000 - len(data)))
+    assert load_cases(write_cases([card_case()])).cases[0].is_card

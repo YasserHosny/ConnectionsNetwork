@@ -44,16 +44,23 @@ named as (           -- the folders the database still points at
   union all
   select network_id || '/pending/' || id from public.card_upload
 )
-select prefix from folder
-where prefix not in (select prefix from named)
-order by prefix;
+select f.prefix, c.upload_prefix as move_to
+from folder f
+left join public.person_card c    -- a saved card whose photos are stuck in pending
+  on f.prefix = c.network_id || '/pending/' || c.card_upload_id
+where f.prefix not in (select prefix from named)
+order by f.prefix;
 ```
 
-Each folder it lists belongs to nothing: no card shows it and no scan can be saved from it. Delete
-those folders in the Supabase dashboard (Storage, `person-cards`, open the network's folder, select
-the folder, Delete), then run the query again: it must return no rows. Never delete a folder the
-query did not list, and never delete through SQL on `storage.objects` (that removes the row and
-leaves the file).
+A row with `move_to` set is the photos of a saved card that a failed Storage call left in pending
+(the API logs `card attach give-back failed` at error level). Do not delete them: in the Supabase
+dashboard (Storage, `person-cards`) move each file in that folder into the `move_to` folder,
+keeping its name. Every other folder it lists belongs to nothing: no card shows it and no scan can
+be saved from it. Delete those folders in the dashboard (open the network's folder, select the
+folder, Delete), then run the query again: it must return no rows. Never delete a folder the query
+did not list, and never delete through SQL on `storage.objects` (that removes the row and leaves
+the file). A `{network}/.emptyFolderPlaceholder/` row is a placeholder file the dashboard creates
+when a folder is made there by hand: it holds no photo, and deleting or ignoring it is harmless.
 
 The steps are in `scripts/backup.sh`; the workflow installs `postgresql-client-17`, `age` and `jq`
 and calls it. The file holds every contact value, so it is encrypted **before it leaves the

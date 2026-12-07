@@ -27,7 +27,7 @@ from connections_api.modules.assistant.card_uploads import (
     PendingUpload,
     Side,
     claim_upload,
-    delete_uploads,
+    delete_claimed_upload,
     finish_upload,
     pending_key,
     pending_prefix,
@@ -93,21 +93,28 @@ def attach_card(
     claim (Save can be retried); if that fails too, both folders are deleted (the admin scans
     again). A failed move answers 503 `cards_unavailable`; a person deleted meanwhile 404.
 
-    An error from step 3 may come after the server committed (the connection dropped while
-    COMMIT was answered), so a new transaction first looks for the card: when it is there, the
-    Save answers with it and nothing is undone. When even that cannot be told, nothing is undone
-    either: the claimed row stays and the sweep deletes both folders if no card was saved.
+    A database error may come after the server committed (the connection dropped while COMMIT
+    was answered). At step 1 the claim is released again if it carries this attempt's folder, so
+    the upload stays attachable. At step 3 a new transaction first looks for the card: when it is
+    there, the Save answers with it and nothing is undone. When even that cannot be told,
+    nothing is undone either: the claimed row stays and the sweep deletes both folders if no card
+    was saved. Cleanup after a failed undo deletes only while the row carries this attempt's
+    claim (`_discard_claimed`).
     """
     card_id = uuid4()
     prefix = card_prefix(admin.network_id, person_id, card_id)
-    with db.user_tx(admin.claims) as conn:
-        _require_person(conn, person_id)
-        upload = claim_upload(conn, upload_id, prefix)
-        if upload is None:
-            existing = _card_saved_from(conn, person_id, upload_id)
-            if existing is not None:
-                return existing
-            raise CardUploadNotFoundError()
+    try:
+        with db.user_tx(admin.claims) as conn:
+            _require_person(conn, person_id)
+            upload = claim_upload(conn, upload_id, prefix)
+            if upload is None:
+                existing = _card_saved_from(conn, person_id, upload_id)
+                if existing is not None:
+                    return existing
+                raise CardUploadNotFoundError()
+    except psycopg.Error:
+        _release_quietly(admin, upload_id, prefix)
+        raise
     logger.info(
         "card attach claimed", extra={"card_upload_id": str(upload_id), "card_prefix": prefix}
     )
@@ -163,6 +170,21 @@ def attach_card(
     assert row is not None
     logger.info("card attached", extra={"card_id": str(card_id), "card_upload_id": str(upload_id)})
     return CardOut(id=row[0], scanned_at=row[1], has_back=row[2])
+
+
+def _release_quietly(admin: AdminContext, upload_id: UUID, prefix: str) -> None:
+    """Undo a claim whose transaction failed, in case it committed: only this attempt's (the
+    update waits for that transaction and matches `prefix`). A failure is logged; the claim then
+    stays until the sweep."""
+    try:
+        with db.user_tx(admin.claims) as conn:
+            release_upload(conn, upload_id, prefix)
+    except psycopg.Error as exc:
+        logger.warning(
+            "card attach release failed: %s",
+            type(exc).__name__,
+            extra={"card_upload_id": str(upload_id)},
+        )
 
 
 class _UploadSwept(Exception):
@@ -254,15 +276,21 @@ def _undo_moves(
 def _discard_claimed(
     admin: AdminContext, storage: CardStorage, upload: PendingUpload, prefix: str
 ) -> None:
-    """Delete both folders, then the row, unless a card was saved from the upload after all (its
-    photos are then given back), or that cannot be told (nothing is deleted; the sweep has the
-    claimed row)."""
+    """Delete both folders, then the row, while the row still carries this attempt's claim.
+
+    The undo may have failed after its release committed (the answer was lost): the row is then
+    unclaimed, or claimed by a retry under another folder, and the upload is left alone. A card
+    saved from the upload after all gets its photos back. When none of this can be told, nothing
+    is deleted (a claimed row is the sweep's). A row that is gone with no card was swept: what is
+    left in either folder belongs to nothing and is deleted."""
     try:
         with db.user_tx(admin.claims) as conn:
-            # Wait for a lost COMMIT still open on the server (it holds this row's lock), as the
-            # release does, so the read below sees its card.
-            conn.execute("select 1 from public.card_upload where id = %s for update", (upload.id,))
-            saved_prefix = _saved_card_prefix(conn, upload.id)
+            # The lock waits for a lost COMMIT still open on the server, as the release does, so
+            # the reads below see what it wrote.
+            row = conn.execute(
+                "select card_prefix from public.card_upload where id = %s for update", (upload.id,)
+            ).fetchone()
+            saved_prefix = _saved_card_prefix(conn, upload.id) if row is None else None
     except psycopg.Error as exc:
         logger.warning(
             "card attach check failed: %s",
@@ -273,15 +301,18 @@ def _discard_claimed(
     if saved_prefix is not None:
         _give_back(admin, storage, upload, saved_prefix)
         return
+    if row is not None and row[0] != prefix:
+        logger.warning("card attach claim released", extra={"card_upload_id": str(upload.id)})
+        return
     pending = pending_prefix(admin.network_id, upload.id)
     deleted = [
         _delete_quietly(storage, folder, card_upload_id=upload.id) for folder in (prefix, pending)
     ]
-    if not all(deleted):
+    if not all(deleted) or row is None:
         return
     try:
         with db.user_tx(admin.claims) as conn:
-            delete_uploads(conn, [upload.id])
+            delete_claimed_upload(conn, upload.id, prefix)
     except psycopg.Error as exc:
         logger.warning(
             "card attach discard failed: %s",

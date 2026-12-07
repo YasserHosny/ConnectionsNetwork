@@ -745,6 +745,106 @@ def test_a_discard_that_cannot_check_for_a_card_deletes_nothing(
     assert len(storage.objects) == len(SIDES)
 
 
+def lose_the_answer_after(
+    monkeypatch: pytest.MonkeyPatch, name: str, after: Callable[[UUID], None] | None = None
+) -> None:
+    """The transaction that calls `card_service.<name>` commits, then its answer is lost (once).
+    `after` runs between the commit and the error, as another request would."""
+    real, real_user_tx = getattr(card_service, name), db.user_tx
+    called: dict[str, UUID] = {}
+
+    def wrapped(tx: psycopg.Connection[Any], upload: UUID, prefix: str) -> object:
+        called["upload"] = upload
+        return real(tx, upload, prefix)
+
+    @contextmanager
+    def user_tx(claims: dict[str, str]) -> Iterator[psycopg.Connection[Any]]:
+        with real_user_tx(claims) as tx:
+            yield tx
+        if "upload" in called:
+            upload = called.pop("upload")
+            monkeypatch.setattr(card_service, name, real)
+            if after is not None:
+                after(upload)
+            raise psycopg.OperationalError("server closed the connection unexpectedly")
+
+    monkeypatch.setattr(card_service, name, wrapped)
+    monkeypatch.setattr(db, "user_tx", user_tx)
+
+
+def test_a_lost_answer_to_the_claim_leaves_the_upload_attachable(
+    conn: psycopg.Connection[Any],
+    network: NetworkFixture,
+    person: UUID,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    storage = FakeStorage()
+    upload_id = pending_upload(conn, network, storage)
+    before = dict(storage.objects)
+    lose_the_answer_after(monkeypatch, "claim_upload")
+    client = client_for(network.admin_claims, storage)
+
+    with pytest.raises(psycopg.OperationalError):
+        attach(client, person, upload_id)
+
+    assert claim(conn, upload_id) == (False, None)
+    assert storage.objects == before
+    assert attach(client, person, upload_id).status_code == 201
+
+
+def test_a_lost_answer_to_the_release_keeps_the_upload_for_a_retry(
+    conn: psycopg.Connection[Any],
+    network: NetworkFixture,
+    person: UUID,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    storage = FakeStorage()
+    upload_id = pending_upload(conn, network, storage)
+    before = dict(storage.objects)
+    real_finish = card_service.finish_upload
+    failing_step_3(monkeypatch)
+    lose_the_answer_after(monkeypatch, "release_upload")
+    client = client_for(network.admin_claims, storage)
+
+    with pytest.raises(psycopg.OperationalError):
+        attach(client, person, upload_id)
+
+    assert storage.deleted == []
+    assert storage.objects == before
+    assert claim(conn, upload_id) == (False, None)
+    monkeypatch.setattr(card_service, "finish_upload", real_finish)
+    assert attach(client, person, upload_id).status_code == 201
+
+
+def test_a_lost_answer_to_the_release_never_touches_a_retrys_claim(
+    conn: psycopg.Connection[Any],
+    network: NetworkFixture,
+    person: UUID,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    storage = FakeStorage()
+    upload_id = pending_upload(conn, network, storage)
+    before = dict(storage.objects)
+    retry = f"{network.network_id}/{person}/{uuid4()}"
+
+    def a_retry_claims(upload: UUID) -> None:
+        conn.execute(
+            "update card_upload set claimed_at = now(), card_prefix = %s where id = %s",
+            (retry, upload),
+        )
+
+    failing_step_3(monkeypatch)
+    lose_the_answer_after(monkeypatch, "release_upload", a_retry_claims)
+    client = client_for(network.admin_claims, storage)
+
+    with pytest.raises(psycopg.OperationalError):
+        attach(client, person, upload_id)
+
+    assert storage.deleted == []
+    assert storage.objects == before
+    assert claim(conn, upload_id) == (True, retry)
+
+
 def test_a_release_only_undoes_the_claim_for_its_own_card_folder(
     conn: psycopg.Connection[Any], network: NetworkFixture, person: UUID
 ) -> None:

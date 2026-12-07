@@ -93,6 +93,15 @@ def expired_uploads(conn: psycopg.Connection[Any], network_id: UUID) -> list[Exp
     return [ExpiredUpload(id=row[0], card_prefix=row[1]) for row in rows]
 
 
+def delete_claimed_upload(conn: psycopg.Connection[Any], upload_id: UUID, card_prefix: str) -> None:
+    """Delete the row only while it is still claimed for `card_prefix` (a released or re-claimed
+    upload is not this attempt's to delete)."""
+    conn.execute(
+        "delete from public.card_upload where id = %s and card_prefix = %s",
+        (upload_id, card_prefix),
+    )
+
+
 def delete_uploads(conn: psycopg.Connection[Any], ids: Sequence[UUID]) -> None:
     conn.execute("delete from public.card_upload where id = any(%s)", (list(ids),))
 

@@ -7,7 +7,8 @@
 # image's own flags (--proxy-headers --forwarded-allow-ips 127.0.0.1), answering with the
 # request.client.host it sees. Requests carry the headers bunny.net's CDN sends an origin:
 # X-Real-IP (the visitor) and X-Forwarded-For. Both settings of TRUST_CDN_REAL_IP are checked,
-# and so are the request body caps (the transcribe upload's 11m against the other paths' 1m).
+# and so are the request body caps (the transcribe upload's 11m and the card scan's 4m against
+# the other paths' 1m).
 #
 # Docker only. Usage: scripts/test-real-ip.sh   (exit 0 = all cases pass)
 set -euo pipefail
@@ -108,7 +109,8 @@ start_nginx false
 check "client-written X-Real-IP ignored" "$PEER" -H 'X-Real-IP: 192.0.2.77'
 
 # Body caps (the running Nginx is the last one started). The transcribe upload may carry a voice
-# recording; every other API path stays at 1m. A 413 from Nginx itself has an HTML body.
+# recording and the card scan two photos; every other API path stays at 1m. A 413 from Nginx
+# itself has an HTML body.
 # check_post <name> <expected status> <path> <body size in MiB>
 check_post() {
   local got
@@ -125,10 +127,12 @@ echo "== Request body caps"
 check_post "2 MiB to the transcribe route is proxied" 200 /api/v1/assistant/transcribe 2
 check_post "10 MiB to the transcribe route is proxied" 200 /api/v1/assistant/transcribe 10
 check_post "12 MiB to the transcribe route is refused" 413 /api/v1/assistant/transcribe 12
+check_post "3 MiB to the card scan route is proxied" 200 /api/v1/assistant/card-draft 3
+check_post "5 MiB to the card scan route is refused" 413 /api/v1/assistant/card-draft 5
 check_post "2 MiB to any other API path is refused" 413 /api/v1/people 2
 check_post "a small body to any other API path is proxied" 200 /api/v1/people 0
-# The upload's own location carries the same headers as the general one (one include, api-proxy.inc).
-for path in /api/v1/assistant/transcribe /api/v1/people; do
+# The uploads' own locations carry the same headers as the general one (one include, api-proxy.inc).
+for path in /api/v1/assistant/transcribe /api/v1/assistant/card-draft /api/v1/people; do
   headers="$(curl -sS -D - -o /dev/null --data-binary x "http://127.0.0.1:$PORT$path" | tr -d '\r' | tr 'A-Z' 'a-z')"
   for want in 'cache-control: no-store' 'content-security-policy:' 'x-content-type-options:'; do
     if [ "$(printf '%s\n' "$headers" | grep -c "^$want")" = 1 ]; then

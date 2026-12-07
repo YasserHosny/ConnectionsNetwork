@@ -58,6 +58,8 @@ _KNOWN_ERRORS: dict[tuple[int, str], tuple[int, str, str]] = {
     (413, "audio_too_large"): (413, "audio_too_large", "The recording is too large."),
     (413, "audio_too_long"): (413, "audio_too_long", "The recording is too long."),
     (415, "unsupported_audio"): (415, "unsupported_audio", "That audio format is not supported."),
+    # A card photo the gateway cannot read (the API checks only that it is a JPEG at all).
+    (415, "unsupported_image"): (415, "unsupported_image", "That image format is not supported."),
     (502, "provider_bad_output"): _FAILED,
     (502, "provider_truncated"): _FAILED,
     (502, "provider_refused"): _FAILED,

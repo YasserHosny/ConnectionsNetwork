@@ -1,0 +1,212 @@
+"""POST /api/v1/assistant/card-draft against a real database, as the admin, under RLS.
+
+The request carries a real (HS256, test-secret) admin token, so it passes current_admin and
+user_tx as in production. The gateway and the bucket are fakes (the dependency overrides);
+the `card_upload` rows are real. Fixture rows are written as the superuser, outside RLS.
+
+Skipped unless TEST_DATABASE_URL is set (CI always sets it).
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from collections.abc import Iterator
+from typing import Any
+from uuid import UUID
+
+import psycopg
+import pytest
+from fastapi.testclient import TestClient
+from httpx import Response
+from integration.helpers import (
+    NetworkFixture,
+    drop_network,
+    make_member,
+    make_network,
+    token_for,
+)
+
+from connections_api import db
+from connections_api.main import create_app
+from connections_api.modules.assistant.card_uploads import (
+    create_upload,
+    delete_uploads,
+    expired_uploads,
+)
+from connections_api.modules.assistant.gateway import AssistantError
+from connections_api.modules.assistant.router import get_gateway, get_storage
+from connections_api.modules.assistant.schemas import Budget, GatewayResult
+
+DSN = os.environ.get("TEST_DATABASE_URL", "")
+
+pytestmark = pytest.mark.skipif(not DSN, reason="TEST_DATABASE_URL is not set")
+
+URL = "/api/v1/assistant/card-draft"
+JPEG = b"\xff\xd8\xff\xe0" + b"\0" * 16
+
+
+class FakeLlm:
+    def __init__(self, error: Exception | None = None) -> None:
+        self.error = error
+
+    def complete(self, **kwargs: object) -> GatewayResult:
+        if self.error is not None:
+            raise self.error
+        return GatewayResult(
+            output={"changes": {"nameLatin": "Sara"}, "reply": "", "declined": []},
+            budget=Budget(used_usd=0.0, cap_usd=10.0, warning=False),
+        )
+
+
+class FakeStorage:
+    def __init__(self) -> None:
+        self.objects: dict[str, bytes] = {}
+
+    def put(self, key: str, data: bytes, content_type: str) -> None:
+        self.objects[key] = data
+
+    def delete_prefix(self, prefix: str) -> None:
+        for key in [k for k in self.objects if k.startswith(prefix + "/")]:
+            del self.objects[key]
+
+
+@pytest.fixture
+def conn() -> Iterator[psycopg.Connection[Any]]:
+    with db.connect(DSN, autocommit=True) as connection:
+        yield connection
+
+
+@pytest.fixture
+def network(conn: psycopg.Connection[Any]) -> Iterator[NetworkFixture]:
+    fixture = make_network(conn)
+    yield fixture
+    drop_network(conn, fixture)
+
+
+@pytest.fixture
+def other_network(conn: psycopg.Connection[Any]) -> Iterator[NetworkFixture]:
+    fixture = make_network(conn, name="Other network")
+    yield fixture
+    drop_network(conn, fixture)
+
+
+def client_for(claims: dict[str, str], llm: FakeLlm, storage: FakeStorage) -> TestClient:
+    app = create_app()
+    app.dependency_overrides[get_gateway] = lambda: llm
+    app.dependency_overrides[get_storage] = lambda: storage
+    return TestClient(app, headers={"Authorization": f"Bearer {token_for(claims)}"})
+
+
+def post(client: TestClient) -> Response:
+    return client.post(
+        URL,
+        files={
+            "front": ("front.jpg", JPEG + b"front", "image/jpeg"),
+            "back": ("back.jpg", JPEG + b"back", "image/jpeg"),
+            "thumb": ("thumb.jpg", JPEG + b"thumb", "image/jpeg"),
+        },
+        data={"payload": json.dumps({"form": {}, "mode": "add"})},
+    )
+
+
+def rows(conn: psycopg.Connection[Any], network: NetworkFixture) -> list[tuple[Any, ...]]:
+    return conn.execute(
+        "select id, has_back, created_by_person_id from card_upload where network_id = %s",
+        (network.network_id,),
+    ).fetchall()
+
+
+def old_upload(conn: psycopg.Connection[Any], network: NetworkFixture, hours: int) -> UUID:
+    row = conn.execute(
+        "insert into card_upload (network_id, has_back, created_at)"
+        " values (%s, false, now() - make_interval(hours => %s)) returning id",
+        (network.network_id, hours),
+    ).fetchone()
+    assert row is not None
+    return row[0]
+
+
+def test_a_scan_leaves_one_pending_upload_row_and_its_objects(
+    conn: psycopg.Connection[Any], network: NetworkFixture
+) -> None:
+    storage = FakeStorage()
+    client = client_for(network.admin_claims, FakeLlm(), storage)
+
+    r = post(client)
+
+    assert r.status_code == 200
+    upload_id = UUID(r.json()["card_upload_id"])
+    assert rows(conn, network) == [(upload_id, True, network.admin_person_id)]
+    prefix = f"{network.network_id}/pending/{upload_id}"
+    assert sorted(storage.objects) == [f"{prefix}/{s}.jpg" for s in ("back", "front", "thumb")]
+
+
+def test_a_failed_scan_leaves_no_row_and_no_objects(
+    conn: psycopg.Connection[Any], network: NetworkFixture
+) -> None:
+    storage = FakeStorage()
+    error = AssistantError(502, "assistant_failed", "The assistant could not answer.")
+    client = client_for(network.admin_claims, FakeLlm(error=error), storage)
+
+    r = post(client)
+
+    assert r.status_code == 502
+    assert rows(conn, network) == []
+    assert storage.objects == {}
+
+
+def test_a_scan_deletes_this_networks_uploads_older_than_a_day(  # Review Focus 2
+    conn: psycopg.Connection[Any], network: NetworkFixture, other_network: NetworkFixture
+) -> None:
+    stale = old_upload(conn, network, 25)
+    fresh = old_upload(conn, network, 23)
+    theirs = old_upload(conn, other_network, 25)
+    storage = FakeStorage()
+    for upload_id, net in ((stale, network), (fresh, network), (theirs, other_network)):
+        storage.objects[f"{net.network_id}/pending/{upload_id}/front.jpg"] = JPEG
+    client = client_for(network.admin_claims, FakeLlm(), storage)
+
+    r = post(client)
+
+    assert r.status_code == 200
+    new_id = UUID(r.json()["card_upload_id"])
+    assert {row[0] for row in rows(conn, network)} == {fresh, new_id}
+    assert [row[0] for row in rows(conn, other_network)] == [theirs]
+    assert f"{network.network_id}/pending/{stale}/front.jpg" not in storage.objects
+    assert f"{network.network_id}/pending/{fresh}/front.jpg" in storage.objects
+    assert f"{other_network.network_id}/pending/{theirs}/front.jpg" in storage.objects
+
+
+def test_a_member_cannot_scan(conn: psycopg.Connection[Any], network: NetworkFixture) -> None:
+    storage = FakeStorage()
+    client = client_for(make_member(conn, network), FakeLlm(), storage)
+
+    r = post(client)
+
+    assert r.status_code == 403
+    assert rows(conn, network) == []
+    assert storage.objects == {}
+
+
+def test_the_helpers_see_only_the_callers_network_under_rls(
+    conn: psycopg.Connection[Any], network: NetworkFixture, other_network: NetworkFixture
+) -> None:
+    theirs = old_upload(conn, other_network, 30)
+    with db.user_tx(network.admin_claims, DSN) as tx:
+        mine = create_upload(
+            tx,
+            network_id=network.network_id,
+            created_by=network.admin_person_id,
+            has_back=False,
+        )
+    stale = old_upload(conn, network, 30)
+
+    with db.user_tx(network.admin_claims, DSN) as tx:
+        # Even asked for the other network by id, RLS shows only the caller's own rows.
+        assert expired_uploads(tx, other_network.network_id) == []
+        assert expired_uploads(tx, network.network_id) == [stale]
+        delete_uploads(tx, [stale, theirs])
+
+    assert [row[0] for row in rows(conn, network)] == [mine]
+    assert [row[0] for row in rows(conn, other_network)] == [theirs]

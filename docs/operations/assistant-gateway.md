@@ -244,18 +244,19 @@ are done and the gateway container is healthy.
    `not_configured` means one of the two variables is missing or blank on the API container, and
    `unavailable` that the gateway could not be reached or refused the key. `available: false`
    with `reason: null` (and `speech` and `budget` present) means the month's budget is used up.
-4. **Request size.** The audio upload route (`POST /api/v1/assistant/transcribe`) is the only
-   one that takes more than 1m: Nginx allows it 11m already (`infra/nginx/nginx.conf`) and the API
-   enforces the same cap, so there is nothing to change. Anything you put in front of Nginx
-   must allow 11 MB bodies on that path.
+4. **Request size.** Two upload routes take more than 1m: the audio upload (`POST
+   /api/v1/assistant/transcribe`, 11m) and the card scan (`POST /api/v1/assistant/card-draft`,
+   4m). Nginx allows both already (`infra/nginx/nginx.conf`) and the API enforces the same caps,
+   so there is nothing to change. Anything you put in front of Nginx must allow 11 MB and 4 MB
+   bodies on those paths.
 
 **Card scan.** Scanning a business card needs nothing more on the gateway side than the
 `person_scan` use case in `production.yaml`. The API-side switch comes with the card storage key;
 the details are in the card-scan design, `docs/superpowers/specs/2026-12-07-card-scan-design.md`.
 
 **Turn it off.** Unset `AG_GATEWAY_KEY` on `connections-api` and restart that container. The
-status route then answers `available: false`, `person-draft` and `transcribe` answer 503
-`assistant_not_configured`, and the web app hides the panel on its next load. The gateway keeps
+status route then answers `available: false`, `person-draft`, `transcribe` and `card-draft` answer
+503 `assistant_not_configured`, and the web app hides the panel on its next load. The gateway keeps
 running; its caps and ledger are unaffected.
 
 **Locally (`docker compose`).** Put the raw key in `AG_GATEWAY_KEY` and its sha256 in

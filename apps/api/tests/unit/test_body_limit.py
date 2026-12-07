@@ -11,6 +11,8 @@ import pytest
 from starlette.types import Message, Receive, Scope, Send
 
 from connections_api.shared.body_limit import (
+    CARD_DRAFT_BODY_LIMIT,
+    CARD_DRAFT_PATH,
     TRANSCRIBE_BODY_LIMIT,
     TRANSCRIBE_PATH,
     BodySizeLimit,
@@ -128,10 +130,11 @@ def anon_client() -> Iterator[httpx.Client]:
     from fastapi.testclient import TestClient
 
     from connections_api.main import create_app
-    from connections_api.modules.assistant.router import get_gateway
+    from connections_api.modules.assistant.router import get_gateway, get_storage
 
     app = create_app()
     app.dependency_overrides[get_gateway] = lambda: None
+    app.dependency_overrides[get_storage] = lambda: None
     yield TestClient(app)
 
 
@@ -167,3 +170,48 @@ def test_a_normal_upload_still_reaches_the_route(anon_client: httpx.Client) -> N
     r = anon_client.post(TRANSCRIBE_PATH, files={"file": ("clip", b"audio", "audio/webm")})
 
     assert r.status_code == 401  # past the cap, refused by the admin check as before
+
+
+def test_the_card_draft_cap_is_the_nginx_cap_for_its_path() -> None:
+    assert CARD_DRAFT_BODY_LIMIT == 4 * MiB
+    assert CARD_DRAFT_PATH == "/api/v1/assistant/card-draft"
+
+
+def test_an_oversize_unauthenticated_card_upload_is_413_not_spooled(
+    anon_client: httpx.Client,
+) -> None:
+    r = anon_client.post(
+        CARD_DRAFT_PATH,
+        files={"front": ("front.jpg", b"\0" * (CARD_DRAFT_BODY_LIMIT + 1), "image/jpeg")},
+        data={"payload": "{}"},
+    )
+
+    assert r.status_code == 413
+    assert r.json()["code"] == "request_too_large"
+
+
+def test_a_chunked_oversize_card_upload_is_413(anon_client: httpx.Client) -> None:
+    def body() -> Iterator[bytes]:
+        for _ in range(5):
+            yield b"\0" * MiB
+
+    r = anon_client.post(
+        CARD_DRAFT_PATH, content=body(), headers={"content-type": "multipart/form-data; boundary=x"}
+    )
+
+    assert r.status_code == 413
+
+
+def test_a_card_upload_of_two_full_photos_reaches_the_route(anon_client: httpx.Client) -> None:
+    photo = b"\0" * 1_500_000
+    r = anon_client.post(
+        CARD_DRAFT_PATH,
+        files={
+            "front": ("front.jpg", photo, "image/jpeg"),
+            "back": ("back.jpg", photo, "image/jpeg"),
+            "thumb": ("thumb.jpg", b"\0" * 200_000, "image/jpeg"),
+        },
+        data={"payload": "{}"},
+    )
+
+    assert r.status_code == 401  # under the cap, refused by the admin check

@@ -212,6 +212,7 @@ COMPLETE_KWARGS: dict[str, Any] = {
         (413, "audio_too_long", 413, "audio_too_long"),
         (413, "input_too_large", 413, "assistant_input_too_large"),
         (415, "unsupported_audio", 415, "unsupported_audio"),
+        (415, "unsupported_image", 415, "unsupported_image"),
         (502, "something_new", 503, "assistant_unavailable"),
         (409, "something_new", 503, "assistant_unavailable"),
         (429, "something_new", 503, "assistant_unavailable"),

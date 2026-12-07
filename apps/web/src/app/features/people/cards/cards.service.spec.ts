@@ -4,6 +4,7 @@ import { TestBed } from '@angular/core/testing';
 import { Router } from '@angular/router';
 import { firstValueFrom } from 'rxjs';
 
+import { ApiError } from '../../../core/api.client';
 import { AuthService } from '../../../core/auth.service';
 import { fakeAuthService, fakeSession } from '../../../testing/test-helpers';
 import { CardsService } from './cards.service';
@@ -84,6 +85,28 @@ describe('CardsService', () => {
       { status: 403, statusText: 'Forbidden' },
     );
 
-    await expectAsync(promise).toBeRejectedWithError(/./);
+    const error = await promise.then(
+      () => null,
+      (e: unknown) => e,
+    );
+    expect(error).toBeInstanceOf(ApiError);
+    expect((error as ApiError).status).toBe(403);
+    expect((error as ApiError).code).toBe('forbidden');
+  });
+
+  it('passes on a 404 with any other code', async () => {
+    const promise = firstValueFrom(service.image('p1', 'c1', 'front'));
+
+    http.expectOne('/api/v1/people/p1/cards/c1/front').flush(
+      new Blob([JSON.stringify({ code: 'person_not_found', message: 'No.' })], { type: 'application/json' }),
+      { status: 404, statusText: 'Not Found' },
+    );
+
+    const error = await promise.then(
+      () => null,
+      (e: unknown) => e,
+    );
+    expect(error).toBeInstanceOf(ApiError);
+    expect((error as ApiError).code).toBe('person_not_found');
   });
 });

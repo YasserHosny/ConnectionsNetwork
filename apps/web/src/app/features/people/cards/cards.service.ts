@@ -5,6 +5,9 @@ import { Observable, from } from 'rxjs';
 import { ApiClient, ApiError } from '../../../core/api.client';
 import { toDataUrl } from './card-image';
 
+/** The two 404 codes of a card picture that is not there. */
+const GONE_CODES: ReadonlySet<string> = new Set(['card_image_missing', 'not_found']);
+
 /**
  * A person's scanned business cards (`/people/{id}/cards`), admin only. The pictures are fetched
  * through the API with the bearer token (an `<img src>` cannot send it) and handed back as
@@ -34,7 +37,7 @@ export class CardsService {
       const { blob } = await this.api.download(`/people/${personId}/cards/${cardId}/${side}`);
       return await toDataUrl(new Blob([blob], { type: 'image/jpeg' }));
     } catch (error) {
-      if (error instanceof ApiError && error.status === 404) return null;
+      if (error instanceof ApiError && error.status === 404 && GONE_CODES.has(error.code)) return null;
       throw error;
     }
   }

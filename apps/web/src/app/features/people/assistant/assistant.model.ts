@@ -84,6 +84,20 @@ export interface PersonDraftResponse {
   budget: Budget;
 }
 
+/** `POST /assistant/card-draft`: the JSON part (`payload`) sent beside the photos. */
+export interface CardDraftRequest {
+  form: AssistantForm;
+  history: AssistantTurn[];
+  declined: DeclinableField[];
+  /** `add`: a new person; `update`: a person that exists (strength is never changed). */
+  mode: 'add' | 'update';
+}
+
+/** A person-draft answer plus the id of the stored upload, which Save attaches to the person. */
+export interface CardDraftResponse extends PersonDraftResponse {
+  card_upload_id: string;
+}
+
 export interface TranscribeResponse {
   text: string;
   budget: Budget;

@@ -351,3 +351,13 @@ export interface ContributorTag {
   label: string;
   category: SkillCategory | null;
 }
+
+/** A scanned business card kept for a person (admin only). The images come from the card routes. */
+export interface CardOut {
+  id: Uuid;
+  scanned_at: IsoDateTime;
+  has_back: boolean;
+}
+
+/** Which picture of a card: the full front or back, or the small thumbnail. */
+export type CardSide = 'front' | 'back' | 'thumb';

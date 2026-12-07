@@ -23,6 +23,7 @@ import { CardPhotoError, type PreparedCardPhoto, prepareCardPhoto } from '../car
 import type { PersonFormValue } from '../person-form.model';
 import {
   type AssistantFormHost,
+  type AssistantMode,
   type AssistantSpeech,
   type AssistantStatus,
   type AssistantTurn,
@@ -154,6 +155,9 @@ interface SpeechSession {
  *
  * It renders nothing until `status` says the assistant is available. The conversation (the last
  * turns and what the admin declined to give) lives here only: a new panel starts a new one.
+ *
+ * `scanOnly` (Edit person) keeps only the card controls: no text box, no mic, no language switch,
+ * no Send. Its card reads are update-mode turns for the person as they are.
  */
 @Component({
   selector: 'app-assistant-panel',
@@ -166,17 +170,19 @@ interface SpeechSession {
         @if (budget()?.warning) {
           <p class="budget">{{ 'person.assistant.budgetWarning' | translate: budgetParams() }}</p>
         }
-        <label class="box-label" [for]="boxId">{{ 'person.assistant.boxLabel' | translate }}</label>
-        <textarea
-          [id]="boxId"
-          dir="auto"
-          rows="3"
-          maxlength="2000"
-          [value]="text()"
-          (input)="onTyped($event)"
-        ></textarea>
+        @if (!scanOnly()) {
+          <label class="box-label" [for]="boxId">{{ 'person.assistant.boxLabel' | translate }}</label>
+          <textarea
+            [id]="boxId"
+            dir="auto"
+            rows="3"
+            maxlength="2000"
+            [value]="text()"
+            (input)="onTyped($event)"
+          ></textarea>
+        }
         <div class="controls">
-          @if (!micOff() && speech.mode === 'browser') {
+          @if (!scanOnly() && !micOff() && speech.mode === 'browser') {
             <div class="speech-language" role="group" [attr.aria-label]="'person.assistant.speechLanguage' | translate">
               <button
                 type="button"
@@ -198,7 +204,7 @@ interface SpeechSession {
               </button>
             </div>
           }
-          @if (!micOff()) {
+          @if (!scanOnly() && !micOff()) {
             <ag-voice-capture
               [attr.mode]="speech.mode"
               [attr.language]="speech.mode === 'browser' ? browserLanguage() : speech.language"
@@ -226,16 +232,18 @@ interface SpeechSession {
               {{ 'person.assistant.scan.button' | translate }}
             </label>
           }
-          <button
-            mat-flat-button
-            type="button"
-            class="send"
-            [disabled]="!canSend()"
-            [attr.aria-busy]="sending() || transcribing() > 0"
-            (click)="send()"
-          >
-            {{ sendLabel() | translate }}
-          </button>
+          @if (!scanOnly()) {
+            <button
+              mat-flat-button
+              type="button"
+              class="send"
+              [disabled]="!canSend()"
+              [attr.aria-busy]="sending() || transcribing() > 0"
+              (click)="send()"
+            >
+              {{ sendLabel() | translate }}
+            </button>
+          }
         </div>
         @if (front(); as frontPhoto) {
           <div class="scan">
@@ -452,6 +460,8 @@ interface SpeechSession {
 export class AssistantPanelComponent implements OnInit {
   /** The form this panel fills. */
   readonly form = input.required<AssistantFormHost>();
+  /** Edit person: only the card controls, and each read updates the person (never their strength). */
+  readonly scanOnly = input(false);
 
   private readonly service = inject(AssistantService);
   private readonly destroyRef = inject(DestroyRef);
@@ -734,7 +744,7 @@ export class AssistantPanelComponent implements OnInit {
       form: toAssistantForm(sentForm),
       history: [...this.history],
       declined: [...this.declined],
-      mode: 'add',
+      mode: this.cardMode(),
     };
     const conversation = this.conversation;
     this.sending.set(true);
@@ -746,7 +756,7 @@ export class AssistantPanelComponent implements OnInit {
         next: (response: CardDraftResponse) => {
           this.sending.set(false);
           this.budget.set(response.budget);
-          if (!this.takeTurn(form, response, sentForm, CARD_TURN, conversation)) return;
+          if (!this.takeTurn(form, response, sentForm, CARD_TURN, conversation, request.mode)) return;
           this.cardUploadIds.update((ids) => [...ids, response.card_upload_id]);
           this.front.set(null);
           this.back.set(null);
@@ -769,9 +779,10 @@ export class AssistantPanelComponent implements OnInit {
     sentForm: PersonFormValue,
     utterance: string,
     conversation: number,
+    mode: AssistantMode = 'add',
   ): boolean {
     if (conversation !== this.conversation) return false;
-    if (!form.applyAssistantChanges(response.changes, response.new_skills, sentForm)) {
+    if (!form.applyAssistantChanges(response.changes, response.new_skills, sentForm, mode)) {
       this.errorKey.set(NOT_APPLIED_KEY);
       return false;
     }
@@ -783,6 +794,11 @@ export class AssistantPanelComponent implements OnInit {
     this.declined = response.declined.filter(isDeclinable);
     this.reply.set(reply);
     return true;
+  }
+
+  /** A card read on Edit person updates the person who exists; anywhere else it is a new person. */
+  private cardMode(): AssistantMode {
+    return this.scanOnly() ? 'update' : 'add';
   }
 
   private onMicState(state: string | undefined): void {

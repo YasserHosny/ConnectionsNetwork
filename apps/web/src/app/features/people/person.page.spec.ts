@@ -5,11 +5,13 @@ import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { Router, provideRouter } from '@angular/router';
 import { RouterTestingHarness } from '@angular/router/testing';
 import { provideTranslateService } from '@ngx-translate/core';
-import type { AlternativePath, PersonOut } from '@connections/domain-types';
+import type { AlternativePath, CardOut, CardSide, PersonOut } from '@connections/domain-types';
+import { type Observable, of, throwError } from 'rxjs';
 
 import { AuthService } from '../../core/auth.service';
 import { LocaleService } from '../../core/locale.service';
 import { ADMIN_PERSON_ID, fakeAuthService, fakeSession, loadCatalogues } from '../../testing/test-helpers';
+import { CardsService } from './cards/cards.service';
 import { PersonPage } from './person.page';
 
 const PERSON = {
@@ -40,6 +42,12 @@ const PERSON = {
   ],
 } as unknown as PersonOut;
 
+const CARDS: CardOut[] = [
+  { id: 'card-new', scanned_at: '2026-12-01T10:00:00Z', has_back: true },
+  { id: 'card-old', scanned_at: '2025-03-15T10:00:00Z', has_back: false },
+];
+const dataUrl = (cardId: string, side: CardSide) => `data:image/jpeg;base64,${btoa(`${cardId}-${side}`)}`;
+
 const node = (id: string, name: string) => ({ person_id: id, display_name: name });
 const PATHS: AlternativePath[] = [
   { cost: 3, path: [node('me', 'Me'), node('karim', 'Karim'), node('p-7', 'Sara Mahmoud')] },
@@ -50,6 +58,7 @@ describe('PersonPage', () => {
   let harness: RouterTestingHarness;
   let http: HttpTestingController;
   let router: Router;
+  let cards: { list: jasmine.Spy; image: jasmine.Spy; attach: jasmine.Spy };
 
   const el = () => harness.routeNativeElement as HTMLElement;
   const fixture = () => harness.fixture as ComponentFixture<unknown>;
@@ -87,6 +96,16 @@ describe('PersonPage', () => {
 
   beforeEach(async () => {
     localStorage.clear();
+    // No cards unless a test gives some; every picture is there unless a test says otherwise.
+    cards = {
+      list: jasmine.createSpy('list').and.callFake((): Observable<CardOut[]> => of([])),
+      image: jasmine
+        .createSpy('image')
+        .and.callFake((_person: string, cardId: string, side: CardSide): Observable<string | null> =>
+          of(dataUrl(cardId, side)),
+        ),
+      attach: jasmine.createSpy('attach'),
+    };
     TestBed.configureTestingModule({
       providers: [
         provideRouter([{ path: 'people/:id', component: PersonPage }, { path: 'search', children: [] }]),
@@ -95,6 +114,7 @@ describe('PersonPage', () => {
         provideHttpClientTesting(),
         provideTranslateService(),
         { provide: AuthService, useValue: fakeAuthService(fakeSession('aal2')) },
+        { provide: CardsService, useValue: cards },
       ],
     });
     loadCatalogues();
@@ -470,6 +490,103 @@ describe('PersonPage', () => {
     await settle();
 
     expect(el().querySelector('h1')?.textContent).toContain('Sara Mahmoud');
+  });
+
+  describe('scanned cards', () => {
+    const cardArea = () => el().querySelector('.cards') as HTMLElement | null;
+    const thumbButton = () => el().querySelector('button.card-thumb') as HTMLButtonElement | null;
+
+    it('shows the newest card\'s thumbnail next to the contact details', async () => {
+      cards.list.and.returnValue(of(CARDS));
+      await open();
+
+      expect(cards.list).toHaveBeenCalledWith('p-7');
+      expect(cards.image).toHaveBeenCalledOnceWith('p-7', 'card-new', 'thumb');
+      expect(cardArea()?.querySelector('h2')?.textContent).toContain('Card');
+      const img = thumbButton()?.querySelector('img') as HTMLImageElement;
+      expect(img.getAttribute('src')).toBe(dataUrl('card-new', 'thumb'));
+      expect(img.getAttribute('alt')).toBeTruthy();
+      expect(thumbButton()?.getAttribute('aria-label')).toBeTruthy();
+      // Beside the contacts, in the profile.
+      expect(el().querySelector('.profile')?.contains(cardArea())).toBeTrue();
+    });
+
+    it('shows no card area when there are no cards', async () => {
+      await open();
+
+      expect(cards.list).toHaveBeenCalledWith('p-7');
+      expect(cardArea()).toBeNull();
+      expect(cards.image).not.toHaveBeenCalled();
+    });
+
+    it('shows no card area, and the profile as usual, when the cards cannot be loaded', async () => {
+      cards.list.and.returnValue(throwError(() => new Error('down')));
+      await open();
+
+      expect(cardArea()).toBeNull();
+      expect(el().querySelector('h1')?.textContent).toContain('Sara Mahmoud');
+      expect(el().querySelector('[role=alert]')).toBeNull();
+    });
+
+    it('says "Image unavailable" when the thumbnail is gone', async () => {
+      cards.list.and.returnValue(of(CARDS));
+      cards.image.and.returnValue(of(null));
+      await open();
+
+      expect(thumbButton()?.querySelector('img')).toBeNull();
+      expect(cardArea()?.textContent).toContain('Image unavailable');
+    });
+
+    it('opens the viewer with the front, the back and the older cards', async () => {
+      cards.list.and.returnValue(of(CARDS));
+      await open();
+
+      thumbButton()!.click();
+      const container = await until(() => document.querySelector('mat-dialog-container .card-viewer'));
+      await until(() => container.querySelectorAll('img').length >= 2);
+
+      const sources = Array.from(container.querySelectorAll('img')).map((img) => img.getAttribute('src'));
+      expect(sources).toContain(dataUrl('card-new', 'front'));
+      expect(sources).toContain(dataUrl('card-new', 'back'));
+      expect(container.textContent).toContain('Older cards');
+      expect(container.querySelectorAll('.older li').length).toBe(1);
+      (document.querySelector('mat-dialog-container button.dialog-close') as HTMLButtonElement).click();
+      await until(() => !dialog());
+    });
+
+    it('links "Scan card" to the edit page in scan mode', async () => {
+      await open();
+
+      const link = el().querySelector('a.scan-card') as HTMLAnchorElement;
+      expect(link.getAttribute('href')).toBe('/people/p-7/edit?scan=1');
+      expect(link.textContent).toContain('Scan card');
+    });
+
+    it('says when a card scanned on Edit person could not be attached', async () => {
+      const navigated = router.navigateByUrl('/people/p-7', { state: { cardAttachFailed: true } });
+      (await until(() => http.match('/api/v1/people/p-7')[0])).flush(PERSON);
+      http.expectOne('/api/v1/people/p-7/paths?k=4').flush(PATHS);
+      await navigated;
+      await settle();
+
+      expect(el().querySelector('.just-added')).toBeNull();
+      const notice = el().querySelector('.card-attach-failed') as HTMLElement;
+      expect(notice.getAttribute('role')).toBe('alert');
+    });
+
+    it('loads the next person\'s cards when you follow a connection', async () => {
+      cards.list.and.returnValue(of(CARDS));
+      await open();
+      cards.list.and.returnValue(of([]));
+
+      await router.navigateByUrl('/people/karim');
+      http.expectOne('/api/v1/people/karim').flush({ ...PERSON, id: 'karim', display_name: 'Karim' });
+      http.expectOne('/api/v1/people/karim/paths?k=4').flush([]);
+      await settle();
+
+      expect(cards.list).toHaveBeenCalledWith('karim');
+      expect(cardArea()).toBeNull();
+    });
   });
 
   it('links to the edit page', async () => {

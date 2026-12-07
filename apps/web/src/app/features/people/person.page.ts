@@ -8,6 +8,7 @@ import { TranslatePipe } from '@ngx-translate/core';
 import type {
   AlternativePath,
   AvailableFor,
+  CardOut,
   ConnectionOut,
   ConnectionPatch,
   PersonOut,
@@ -27,6 +28,8 @@ import { ConfirmDialog, type ConfirmDialogData } from '../../layout/confirm.dial
 import { ConnectDialog, type ConnectDialogData } from '../review/connect.dialog';
 import { PathLineComponent } from '../search/path-line.component';
 import { webHref } from './social-links';
+import { CardViewerDialog, type CardViewerDialogData } from './cards/card-viewer.dialog';
+import { CardsService } from './cards/cards.service';
 import { ContactListComponent } from './contact-list.component';
 import { DeletePersonDialog } from './delete-person.dialog';
 import { actionErrorKey } from './person-errors';
@@ -54,6 +57,10 @@ const PATH_COUNT = 4;
  * Connections are managed here too: add one to anyone already in the network (the admin unless
  * someone else is chosen), change a connection's strength, or remove one after a confirmation.
  * After each change the person and the paths are fetched again, since paths may have moved.
+ *
+ * The newest scanned business card shows as a thumbnail beside the contact details (admins only,
+ * like the API); it opens the card viewer. "Scan card" goes to Edit person with only the card
+ * controls. Cards that cannot be listed leave the page as it is, without a card area.
  */
 @Component({
   selector: 'app-person-page',
@@ -89,9 +96,10 @@ const PATH_COUNT = 4;
               <span>{{ 'person.saved' | translate: { name: (p.display_name | isolate) } }}</span>
               <a mat-stroked-button routerLink="/add">{{ 'person.duplicates.addAnother' | translate }}</a>
             </p>
-            @if (cardAttachFailed()) {
-              <p class="card-attach-failed" role="alert">{{ 'person.assistant.scan.attachFailed' | translate }}</p>
-            }
+          }
+          <!-- After a quick add, or a save on Edit person, that scanned a card it could not attach. -->
+          @if (cardAttachFailed()) {
+            <p class="card-attach-failed" role="alert">{{ 'person.assistant.scan.attachFailed' | translate }}</p>
           }
           <header class="header">
             <h1 dir="auto">{{ p.display_name }}</h1>
@@ -109,6 +117,9 @@ const PATH_COUNT = 4;
           <div class="actions">
             <a mat-stroked-button class="edit" [routerLink]="['/people', p.id, 'edit']">
               {{ 'person.view.edit' | translate }}
+            </a>
+            <a mat-stroked-button class="scan-card" [routerLink]="['/people', p.id, 'edit']" [queryParams]="{ scan: 1 }">
+              {{ 'person.cards.scan' | translate }}
             </a>
             <button mat-stroked-button type="button" class="confirm" [disabled]="busy()" (click)="confirm()">
               {{ (busy() === 'confirm' ? 'person.view.confirming' : 'person.view.confirm') | translate }}
@@ -165,6 +176,26 @@ const PATH_COUNT = 4;
 
               <h2>{{ 'person.form.contacts' | translate }}</h2>
               <app-contact-list class="contacts" [contacts]="p.contacts" />
+
+              @if (cards()[0]; as card) {
+                <div class="cards">
+                  <h2>{{ 'person.cards.title' | translate }}</h2>
+                  <button
+                    type="button"
+                    class="card-thumb"
+                    [attr.aria-label]="'person.cards.open' | translate"
+                    (click)="openCards()"
+                  >
+                    @if (thumb(); as src) {
+                      <img [src]="src" [alt]="'person.cards.thumbAlt' | translate" />
+                    } @else if (thumb() === null) {
+                      <span class="card-unavailable">{{ 'person.cards.unavailable' | translate }}</span>
+                    } @else {
+                      <span class="card-loading">{{ 'common.loading' | translate }}</span>
+                    }
+                  </button>
+                </div>
+              }
 
               @if (p.social_links.length) {
                 <h2>{{ 'person.form.socialLinks' | translate }}</h2>
@@ -295,6 +326,35 @@ const PATH_COUNT = 4;
     }
   `,
   styles: `
+    .card-thumb {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-inline-size: 120px;
+      min-block-size: 72px;
+      padding: 0;
+      border: 1px solid var(--mat-sys-outline-variant);
+      border-radius: 8px;
+      background: var(--mat-sys-surface-container-low);
+      color: var(--mat-sys-on-surface-variant);
+      font: var(--mat-sys-body-small);
+      cursor: pointer;
+      overflow: hidden;
+    }
+    .card-thumb:focus-visible {
+      outline: 2px solid var(--mat-sys-primary);
+      outline-offset: 2px;
+    }
+    .card-thumb img {
+      display: block;
+      block-size: 96px;
+      inline-size: auto;
+      max-inline-size: 200px;
+    }
+    .card-unavailable,
+    .card-loading {
+      padding-inline: 12px;
+    }
     .card-attach-failed {
       margin-block: 0 16px;
       color: var(--mat-sys-error);
@@ -453,6 +513,7 @@ export class PersonPage {
   private readonly dialog = inject(MatDialog);
   private readonly auth = inject(AuthService);
   private readonly locale = inject(LocaleService);
+  private readonly cardsService = inject(CardsService);
 
   protected readonly id = signal('');
   protected readonly state = signal<LoadState>('loading');
@@ -489,8 +550,12 @@ export class PersonPage {
   });
 
   protected readonly justAdded = signal(false);
-  /** The quick add saved the person but could not attach the card it scanned. */
+  /** A quick add or an edit saved the person but could not attach a card it scanned. */
   protected readonly cardAttachFailed = signal(false);
+  /** The person's scanned cards, newest first; none until listed (or when listing fails). */
+  protected readonly cards = signal<CardOut[]>([]);
+  /** The newest card's thumbnail: a `data:` URL, null when it is gone, undefined while loading. */
+  protected readonly thumb = signal<string | null | undefined>(undefined);
 
   constructor() {
     inject(ActivatedRoute)
@@ -521,12 +586,15 @@ export class PersonPage {
     this.confirmed.set(false);
     this.actionError.set(null);
     this.connectionNotice.set(null);
+    this.cards.set([]);
+    this.thumb.set(undefined);
 
     this.api.get<PersonOut>(this.path(id)).subscribe({
       next: (person) => {
         if (!current()) return;
         this.person.set(person);
         this.state.set('ready');
+        this.loadCards(id);
       },
       error: (failure: unknown) => {
         if (!current()) return;
@@ -571,6 +639,34 @@ export class PersonPage {
         if (current()) this.pathsState.set('failed');
       },
     });
+  }
+
+  /** The cards, then the newest one's thumbnail. A failure only leaves the card area out. */
+  private loadCards(id: string): void {
+    const current = () => this.id() === id;
+    this.cardsService.list(id).subscribe({
+      next: (cards) => {
+        if (!current()) return;
+        this.cards.set(cards);
+        if (!cards.length) return;
+        this.cardsService.image(id, cards[0].id, 'thumb').subscribe({
+          next: (url) => {
+            if (current()) this.thumb.set(url);
+          },
+          error: () => {
+            if (current()) this.thumb.set(null);
+          },
+        });
+      },
+      error: () => undefined,
+    });
+  }
+
+  protected openCards(): void {
+    const cards = this.cards();
+    if (!cards.length) return;
+    const data: CardViewerDialogData = { personId: this.id(), cards };
+    this.dialog.open(CardViewerDialog, { data, width: '720px', maxWidth: 'calc(100vw - 32px)' });
   }
 
   protected confirm(): void {

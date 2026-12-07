@@ -4,12 +4,23 @@ import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { ActivatedRoute, Router, convertToParamMap, provideRouter } from '@angular/router';
 import { provideTranslateService } from '@ngx-translate/core';
 import type { PersonInput, PersonOut } from '@connections/domain-types';
+import { type Observable, of } from 'rxjs';
 
 import { AuthService } from '../../core/auth.service';
 import { DraftStore } from '../../core/draft.store';
 import { LocaleService } from '../../core/locale.service';
 import { fakeAuthService, fakeSession, loadCatalogues } from '../../testing/test-helpers';
+import type { AssistantStatus, CardDraftResponse } from './assistant/assistant.model';
+import { AssistantService } from './assistant/assistant.service';
 import { EditPersonPage } from './edit-person.page';
+
+const BUDGET = { used_usd: 0.5, cap_usd: 5, warning: false };
+const AVAILABLE: AssistantStatus = {
+  available: true,
+  reason: null,
+  speech: { mode: 'browser', language: 'ar-EG', max_seconds: 59 },
+  budget: BUDGET,
+};
 
 const PERSON = {
   id: 'p-7',
@@ -34,6 +45,8 @@ describe('EditPersonPage', () => {
   let http: HttpTestingController;
   let navigate: jasmine.Spy;
   let routeId = 'p-7';
+  let routeQuery: Record<string, string> = {};
+  let assistant: { status: jasmine.Spy; draft: jasmine.Spy; transcribe: jasmine.Spy; scanCard: jasmine.Spy };
 
   const el = () => fixture.nativeElement as HTMLElement;
 
@@ -42,14 +55,21 @@ describe('EditPersonPage', () => {
     fixture.detectChanges();
   }
 
-  async function open(id = 'p-7'): Promise<void> {
+  async function open(id = 'p-7', query: Record<string, string> = {}): Promise<void> {
     routeId = id;
+    routeQuery = query;
     fixture = TestBed.createComponent(EditPersonPage);
     fixture.detectChanges();
   }
 
   beforeEach(() => {
     localStorage.clear();
+    assistant = {
+      status: jasmine.createSpy('status').and.callFake((): Observable<AssistantStatus> => of(AVAILABLE)),
+      draft: jasmine.createSpy('draft'),
+      transcribe: jasmine.createSpy('transcribe'),
+      scanCard: jasmine.createSpy('scanCard'),
+    };
     TestBed.configureTestingModule({
       providers: [
         provideRouter([]),
@@ -58,9 +78,12 @@ describe('EditPersonPage', () => {
         provideTranslateService(),
         {
           provide: ActivatedRoute,
-          useFactory: () => ({ snapshot: { paramMap: convertToParamMap({ id: routeId }) } }),
+          useFactory: () => ({
+            snapshot: { paramMap: convertToParamMap({ id: routeId }), queryParamMap: convertToParamMap(routeQuery) },
+          }),
         },
         { provide: AuthService, useValue: fakeAuthService(fakeSession('aal2')) },
+        { provide: AssistantService, useValue: assistant },
       ],
     });
     loadCatalogues();
@@ -106,6 +129,121 @@ describe('EditPersonPage', () => {
     await settle();
 
     expect(navigate).toHaveBeenCalledWith('/people/p-7');
+  });
+
+  it('offers no assistant without scan=1', async () => {
+    await open();
+    http.expectOne('/api/v1/people/p-7').flush(PERSON);
+    await settle();
+
+    expect(el().querySelector('app-assistant-panel')).toBeNull();
+    expect(assistant.status).not.toHaveBeenCalled();
+  });
+
+  describe('with scan=1', () => {
+    const cardDraft = (uploadId: string): CardDraftResponse => ({
+      changes: { organization: 'Vodafone' },
+      reply: 'Updated from the card.',
+      declined: [],
+      new_skills: [],
+      budget: BUDGET,
+      card_upload_id: uploadId,
+    });
+
+    async function scan(): Promise<void> {
+      const canvas = new OffscreenCanvas(40, 25);
+      canvas.getContext('2d')!.fillRect(0, 0, 40, 25);
+      const file = new File([await canvas.convertToBlob({ type: 'image/png' })], 'card.png', { type: 'image/png' });
+      const files = new DataTransfer();
+      files.items.add(file);
+      const input = el().querySelector('app-assistant-panel input.scan-front') as HTMLInputElement;
+      input.files = files.files;
+      input.dispatchEvent(new Event('change'));
+      for (let i = 0; i < 200 && !el().querySelector('.scan-preview img'); i++) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        fixture.detectChanges();
+      }
+      (el().querySelector('app-assistant-panel button.read-card') as HTMLButtonElement).click();
+      fixture.detectChanges();
+    }
+
+    async function openScan(): Promise<void> {
+      await open('p-7', { scan: '1' });
+      http.expectOne('/api/v1/people/p-7').flush(PERSON);
+      await settle();
+    }
+
+    it('shows a scan-only panel: no text box, no mic', async () => {
+      await openScan();
+
+      expect(el().querySelector('app-assistant-panel .assistant')).not.toBeNull();
+      expect(el().querySelector('app-assistant-panel input.scan-front')).not.toBeNull();
+      expect(el().querySelector('app-assistant-panel textarea')).toBeNull();
+      expect(el().querySelector('app-assistant-panel ag-voice-capture')).toBeNull();
+      expect(el().querySelector('app-assistant-panel .speech-language')).toBeNull();
+    });
+
+    it('reads the card in update mode into the form', async () => {
+      assistant.scanCard.and.returnValue(of(cardDraft('up-1')));
+      await openScan();
+
+      await scan();
+
+      expect(assistant.scanCard.calls.mostRecent().args[0].mode).toBe('update');
+      expect((el().querySelector('[formcontrolname="organization"]') as HTMLInputElement).value).toBe('Vodafone');
+    });
+
+    it('a successful PUT then attaches each card read, one after the other, then goes to the person', async () => {
+      assistant.scanCard.and.returnValues(of(cardDraft('up-1')), of(cardDraft('up-2')));
+      await openScan();
+      await scan();
+      await scan();
+
+      el().querySelector('form')?.dispatchEvent(new Event('submit'));
+      const put = http.expectOne('/api/v1/people/p-7');
+      expect(put.request.method).toBe('PUT');
+      expect((put.request.body as PersonInput).organization).toBe('Vodafone');
+      put.flush(PERSON);
+      await settle();
+
+      const first = http.expectOne('/api/v1/people/p-7/cards');
+      expect(first.request.method).toBe('POST');
+      expect(first.request.body).toEqual({ upload_id: 'up-1' });
+      expect(navigate).not.toHaveBeenCalled();
+      first.flush({ id: 'c-1', scanned_at: '2026-12-07T10:00:00Z', has_back: false });
+      await settle();
+      const second = http.expectOne('/api/v1/people/p-7/cards');
+      expect(second.request.body).toEqual({ upload_id: 'up-2' });
+      second.flush({ id: 'c-2', scanned_at: '2026-12-07T10:00:00Z', has_back: false });
+      await settle();
+
+      expect(navigate).toHaveBeenCalledOnceWith('/people/p-7');
+    });
+
+    it('a card that cannot be attached still goes to the person, which says so', async () => {
+      assistant.scanCard.and.returnValue(of(cardDraft('up-1')));
+      await openScan();
+      await scan();
+
+      el().querySelector('form')?.dispatchEvent(new Event('submit'));
+      http.expectOne('/api/v1/people/p-7').flush(PERSON);
+      await settle();
+      http.expectOne('/api/v1/people/p-7/cards').error(new ProgressEvent('error'));
+      await settle();
+
+      expect(navigate).toHaveBeenCalledOnceWith('/people/p-7', { state: { cardAttachFailed: true } });
+    });
+
+    it('saving without a scan attaches nothing', async () => {
+      await openScan();
+
+      el().querySelector('form')?.dispatchEvent(new Event('submit'));
+      http.expectOne('/api/v1/people/p-7').flush(PERSON);
+      await settle();
+
+      http.expectNone('/api/v1/people/p-7/cards');
+      expect(navigate).toHaveBeenCalledOnceWith('/people/p-7');
+    });
   });
 
   it('uses its own draft key per person', async () => {

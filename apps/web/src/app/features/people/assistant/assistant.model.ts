@@ -59,8 +59,15 @@ export interface AssistantFormHost {
   /**
    * Applies a turn's changes; false (nothing applied) while `assistantBlocked()`. `sent` is the
    * form as it was when the turn was sent: a field the admin has changed since keeps their edit.
+   * `update` (a card scanned for a person who exists) adds to the lists instead of replacing them
+   * and never changes the strength.
    */
-  applyAssistantChanges(changes: AssistantChanges, newSkills: readonly string[], sent?: PersonFormValue): boolean;
+  applyAssistantChanges(
+    changes: AssistantChanges,
+    newSkills: readonly string[],
+    sent?: PersonFormValue,
+    mode?: AssistantMode,
+  ): boolean;
   /** The form may not be changed now (a save in flight or done, or a locked create). */
   readonly assistantBlocked: Signal<boolean>;
   /** A failed create is locked: the form waits for Try again or Start over. */
@@ -89,13 +96,15 @@ export interface PersonDraftResponse {
   budget: Budget;
 }
 
+/** `add`: a new person; `update`: a person that exists (lists only grow, strength never changes). */
+export type AssistantMode = 'add' | 'update';
+
 /** `POST /assistant/card-draft`: the JSON part (`payload`) sent beside the photos. */
 export interface CardDraftRequest {
   form: AssistantForm;
   history: AssistantTurn[];
   declined: DeclinableField[];
-  /** `add`: a new person; `update`: a person that exists (strength is never changed). */
-  mode: 'add' | 'update';
+  mode: AssistantMode;
 }
 
 /** A person-draft answer plus the id of the stored upload, which Save attaches to the person. */

@@ -781,7 +781,7 @@ describe('AssistantPanelComponent', () => {
     pending.next(reply({ changes: { nameLatin: 'Sara' } }));
     fixture.detectChanges();
 
-    expect(apply).toHaveBeenCalledOnceWith({ nameLatin: 'Sara' }, [], sent);
+    expect(apply).toHaveBeenCalledOnceWith({ nameLatin: 'Sara' }, [], sent, 'add');
   });
 
   it('edits made while a request runs win over its answer; untouched fields still apply', () => {
@@ -1235,6 +1235,70 @@ describe('AssistantPanelComponent', () => {
 
       expect(form().assistantBlocked()).toBeTrue();
       expect(readButton()!.disabled).toBeTrue();
+    });
+
+    describe('scan only (Edit person)', () => {
+      const EXISTING: Partial<PersonFormValue> = {
+        nameLatin: 'Omar Said',
+        organization: 'Acme',
+        contacts: [{ kind: 'phone', value: '01012345678' }],
+      };
+
+      function createScanOnly(): void {
+        create({ mode: 'edit', draftKey: 'edit-person:p-7', initial: EXISTING, assistantScanOnly: true });
+      }
+
+      it('shows the camera button without a text box, mic, language switch or Send', () => {
+        createScanOnly();
+
+        expect(panel()).not.toBeNull();
+        expect(frontInput()).not.toBeNull();
+        expect(box()).toBeNull();
+        expect(el().querySelector('app-assistant-panel label.box-label')).toBeNull();
+        expect(mic()).toBeNull();
+        expect(el().querySelector('app-assistant-panel .speech-language')).toBeNull();
+        expect(sendButton()).toBeNull();
+      });
+
+      it('reads the card as an update-mode turn: a new phone is added, the old one kept, strength left alone', async () => {
+        assistant.scanCard.and.returnValue(
+          of({
+            ...reply({
+              changes: {
+                contacts: [{ kind: 'phone', value: '01198765432' }],
+                organization: 'Vodafone',
+                strength: 'strong',
+              },
+              reply: 'Updated from the card.',
+            }),
+            card_upload_id: 'up-5',
+          }),
+        );
+        createScanOnly();
+        await scanned();
+
+        read();
+
+        const [request] = assistant.scanCard.calls.mostRecent().args;
+        expect(request.mode).toBe('update');
+        expect(request.form.organization).toBe('Acme');
+        const value = form().assistantValue();
+        expect(value.contacts).toEqual([
+          { kind: 'phone', value: '01012345678' },
+          { kind: 'phone', value: '01198765432' },
+        ]);
+        expect(value.organization).toBe('Vodafone');
+        expect(value.strength).toBeNull();
+        expect(form().assistantMarked().has('organization')).toBeTrue();
+        expect(replyRegion().textContent?.trim()).toBe('Updated from the card.');
+        expect(form().cardUploads()).toEqual(['up-5']);
+      });
+
+      it('is not shown on Edit person unless scan only is asked for', () => {
+        create({ mode: 'edit', draftKey: 'edit-person:p-7', initial: EXISTING });
+
+        expect(el().querySelector('app-assistant-panel')).toBeNull();
+      });
     });
   });
 });

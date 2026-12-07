@@ -277,6 +277,16 @@
       "tooManyRequests": "Too many tries. Wait a minute, then try again.",
       "idempotencyKeyReused": "This save was already received with different details. Use Start over to enter it again.",
       "possibleDuplicates": "Check the people listed at the top before saving."
+    },
+    "cards": {
+      "title": "Card",
+      "unavailable": "Image unavailable",
+      "older": "Older cards",
+      "scanned": "Scanned {{date}}",
+      "open": "Show the card",
+      "thumbAlt": "Business card",
+      "close": "Close",
+      "scan": "Scan card"
     }
   },
   "search": {

@@ -1,11 +1,12 @@
-import { ChangeDetectionStrategy, Component, computed, inject, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, DestroyRef, computed, inject, signal, viewChild } from '@angular/core';
 import { MatButtonModule } from '@angular/material/button';
 import { ActivatedRoute, Router } from '@angular/router';
 import { TranslatePipe } from '@ngx-translate/core';
 import type { PersonOut } from '@connections/domain-types';
-import type { Observable } from 'rxjs';
+import { type Observable, catchError, concatMap, from, map, of, toArray } from 'rxjs';
 
 import { ApiClient, toApiError } from '../../core/api.client';
+import { CardsService } from './cards/cards.service';
 import { PersonFormComponent } from './person-form.component';
 import { type PersonFormValue, personFormValueFrom, toPersonInput } from './person-form.model';
 
@@ -14,6 +15,12 @@ type LoadState = 'loading' | 'ready' | 'notFound' | 'failed';
 /**
  * Edit a person (`/people/:id/edit`). The API replaces the whole profile on save, so the form
  * starts from everything it holds and sends everything back. After saving it goes to the person.
+ *
+ * `?scan=1` (the person page's "Scan card") adds the assistant's card controls, and nothing else of
+ * it: a card read fills empty fields, replaces differing ones (marked), adds new numbers and links
+ * and never removes one, and leaves the strength alone. Once the save succeeds each card read is
+ * attached to the person, one after the other; one that cannot be is reported on the person's
+ * page, and the save stands.
  */
 @Component({
   selector: 'app-edit-person-page',
@@ -40,6 +47,8 @@ type LoadState = 'loading' | 'ready' | 'notFound' | 'failed';
           mode="edit"
           [draftKey]="'edit-person:' + id"
           [initial]="initial()"
+          [assistant]="scan"
+          [assistantScanOnly]="scan"
           [submitter]="submit"
           (saved)="onSaved()"
         />
@@ -55,8 +64,15 @@ type LoadState = 'loading' | 'ready' | 'notFound' | 'failed';
 export class EditPersonPage {
   private readonly api = inject(ApiClient);
   private readonly router = inject(Router);
+  private readonly cards = inject(CardsService);
+  private readonly form = viewChild(PersonFormComponent);
+  /** The page was left while cards were still being attached: it does not move on afterwards. */
+  private left = false;
 
-  protected readonly id = inject(ActivatedRoute).snapshot.paramMap.get('id') ?? '';
+  private readonly route = inject(ActivatedRoute).snapshot;
+  protected readonly id = this.route.paramMap.get('id') ?? '';
+  /** Came from "Scan card": the form offers scanning a card (only that). */
+  protected readonly scan = this.route.queryParamMap.get('scan') === '1';
   protected readonly state = signal<LoadState>('loading');
   private readonly person = signal<PersonOut | null>(null);
   protected readonly initial = computed(() => {
@@ -68,6 +84,7 @@ export class EditPersonPage {
     this.api.put<PersonOut>(this.path(), toPersonInput(value));
 
   constructor() {
+    inject(DestroyRef).onDestroy(() => (this.left = true));
     this.load();
   }
 
@@ -84,7 +101,31 @@ export class EditPersonPage {
   }
 
   protected onSaved(): void {
-    void this.router.navigateByUrl(`/people/${encodeURIComponent(this.id)}`);
+    const uploads = this.form()?.cardUploads() ?? [];
+    if (!uploads.length) {
+      this.finish(false);
+      return;
+    }
+    // As on Add person: one after the other, each on its own, and not cancelled when the page goes
+    // (the person is saved; an upload left unattached is swept after a day).
+    from(uploads)
+      .pipe(
+        concatMap((uploadId) =>
+          this.cards.attach(this.id, uploadId).pipe(
+            map(() => true),
+            catchError(() => of(false)),
+          ),
+        ),
+        toArray(),
+      )
+      .subscribe((attached) => this.finish(attached.includes(false)));
+  }
+
+  private finish(attachFailed: boolean): void {
+    if (this.left) return;
+    const url = `/people/${encodeURIComponent(this.id)}`;
+    if (attachFailed) void this.router.navigateByUrl(url, { state: { cardAttachFailed: true } });
+    else void this.router.navigateByUrl(url);
   }
 
   private path(): string {

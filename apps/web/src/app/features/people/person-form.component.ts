@@ -53,7 +53,7 @@ import { DraftStore } from '../../core/draft.store';
 import { IDEMPOTENCY_KEY_PATTERN, newIdempotencyKey } from '../../core/idempotency';
 import { ConfirmDialog, type ConfirmDialogData } from '../../layout/confirm.dialog';
 import { AssistantPanelComponent } from './assistant/assistant-panel.component';
-import type { AssistantChanges, AssistantFormHost } from './assistant/assistant.model';
+import type { AssistantChanges, AssistantFormHost, AssistantMode } from './assistant/assistant.model';
 import { type PersonErrorMessage, personErrorMessage } from './person-errors';
 import {
   AVAILABLE_FOR_OPTIONS,
@@ -94,6 +94,42 @@ const ASSISTANT_FIELDS = (Object.keys(emptyPersonFormValue()) as (keyof PersonFo
 const ALWAYS_SHOWN: ReadonlySet<AssistantField> = new Set(['nameAr', 'nameLatin', 'strength', 'contacts']);
 /** Fields that describe the connection to `connectTo`, not the person: an answer about another target misses. */
 const CONNECTION_FIELDS: ReadonlySet<AssistantField> = new Set(['strength', 'connectionNote']);
+
+/**
+ * The lists update mode adds to, and what tells two of their items apart: contacts by kind and
+ * value, social links by kind and url, skills and industries by label. Spaces and letter case do
+ * not count ("010 1234" is "0101234"). An item whose last part is empty is a blank row.
+ */
+const LIST_IDENTITY = {
+  contacts: ['kind', 'value'],
+  socialLinks: ['kind', 'url'],
+  skills: ['label'],
+  industries: ['label'],
+} as const satisfies Partial<Record<keyof PersonFormValue, readonly string[]>>;
+type ListField = keyof typeof LIST_IDENTITY;
+type ListItem = Readonly<Record<string, unknown>>;
+const isListField = (field: string): field is ListField => field in LIST_IDENTITY;
+const identityPart = (item: ListItem, part: string): string => {
+  const value = item[part];
+  return typeof value === 'string' ? value.replace(/\s+/g, '').toLowerCase() : '';
+};
+
+/**
+ * `current` plus each item of `given` it does not have yet, in the field's control shape. Nothing
+ * is ever removed. With nothing new it is `current` itself (blank rows too), so it is not marked.
+ */
+function unionList(field: ListField, current: readonly ListItem[], given: readonly ListItem[]): readonly ListItem[] {
+  const parts: readonly string[] = LIST_IDENTITY[field];
+  const key = (item: ListItem) => parts.map((part) => identityPart(item, part)).join('\u0000');
+  const blank = (item: ListItem) => identityPart(item, parts[parts.length - 1]) === '';
+  const seen = new Set(current.filter((item) => !blank(item)).map(key));
+  const added = given.filter((item) => {
+    if (blank(item) || seen.has(key(item))) return false;
+    seen.add(key(item));
+    return true;
+  });
+  return added.length ? [...current.filter((item) => !blank(item)), ...added] : current;
+}
 
 const toSkillTags = (skills: readonly SkillInput[]): TagValue[] =>
   skills.map((s) => ({ label: s.label, category: s.category, level: s.level ?? null }));
@@ -195,8 +231,9 @@ const nameRequired = (group: AbstractControl): ValidationErrors | null =>
       }
     </ng-template>
 
-    @if (assistant() && mode() === 'add' && !contributor()) {
-      <app-assistant-panel [form]="this" />
+    <!-- Adding: the full assistant. Editing: only scanning a card, and only when asked for. -->
+    @if (assistant() && !contributor() && (mode() === 'add' || assistantScanOnly())) {
+      <app-assistant-panel [form]="this" [scanOnly]="assistantScanOnly()" />
     }
 
     <form [formGroup]="form" (ngSubmit)="submit()" novalidate>
@@ -637,6 +674,12 @@ export class PersonFormComponent implements OnInit, AssistantFormHost {
    * `applyAssistantChanges`, which marks what it changed.
    */
   readonly assistant = input(false);
+  /**
+   * With `assistant`: only the card controls (Edit person's "Scan card"). Its reads update the
+   * person: lists only grow and the strength is never changed. On edit this is the only way the
+   * assistant shows.
+   */
+  readonly assistantScanOnly = input(false);
 
   private readonly fb = inject(FormBuilder).nonNullable;
   // Looked up on first use: a contributor's form never needs the admin client (or its session).
@@ -805,9 +848,19 @@ export class PersonFormComponent implements OnInit, AssistantFormHost {
    * strength is never applied while the person is connected to someone other than the admin (the
    * API drops it too).
    *
+   * `update` mode (a card scanned for a person who exists; the API merges the same way, this is a
+   * second guard): contacts, social links, skills and industries keep every item they have and
+   * take only the new ones; the strength and connection note are never applied. Other fields are
+   * filled or replaced as in `add`.
+   *
    * Returns false, changing nothing, while `assistantBlocked()`; true once applied.
    */
-  applyAssistantChanges(changes: AssistantChanges, newSkills: readonly string[], sent?: PersonFormValue): boolean {
+  applyAssistantChanges(
+    changes: AssistantChanges,
+    newSkills: readonly string[],
+    sent?: PersonFormValue,
+    mode: AssistantMode = 'add',
+  ): boolean {
     if (this.assistantBlocked()) return false;
     const empty = emptyPersonFormValue();
     const given = <K extends AssistantField>(field: K): PersonFormValue[K] =>
@@ -818,6 +871,7 @@ export class PersonFormComponent implements OnInit, AssistantFormHost {
       sent !== undefined && JSON.stringify(now[field]) !== JSON.stringify(sent[field]);
     const targetChanged = sent !== undefined && JSON.stringify(now.connectTo) !== JSON.stringify(sent.connectTo);
     const skipped = (field: AssistantField): boolean =>
+      (mode === 'update' && CONNECTION_FIELDS.has(field)) ||
       editedSinceSent(field) ||
       (targetChanged && CONNECTION_FIELDS.has(field)) ||
       (field === 'strength' && now.connectTo !== null);
@@ -826,10 +880,14 @@ export class PersonFormComponent implements OnInit, AssistantFormHost {
     try {
       for (const field of ASSISTANT_FIELDS) {
         if (changes[field] === undefined || skipped(field)) continue;
-        const next = toControlValue(field, given(field));
+        const answer = toControlValue(field, given(field));
+        const next =
+          mode === 'update' && isListField(field)
+            ? unionList(field, current[field] as unknown as readonly ListItem[], answer as readonly ListItem[])
+            : answer;
         if (JSON.stringify(next) === JSON.stringify(current[field])) continue;
-        if (field === 'socialLinks') this.setSocialLinks(given('socialLinks'));
-        else if (field === 'contacts') this.setContacts(given('contacts'));
+        if (field === 'socialLinks') this.setSocialLinks(next as SocialLinkInput[]);
+        else if (field === 'contacts') this.setContacts(next as ContactInput[]);
         else (this.form.controls[field] as AbstractControl).setValue(next);
         changed.push(field);
       }

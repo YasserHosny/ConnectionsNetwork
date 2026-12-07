@@ -398,14 +398,14 @@ React or plain pages.
 │ ┌───────────────────────────────────────────────┐ │
 │ │ 🎤  "ده أحمد سمير، مهندس backend في فودافون…" │ │  ← live text, editable
 │ │                                   [Send ➤]    │ │
-│ │ 💬 How close are you: strong, normal or weak? │ │  ← assistant reply (text)
-│ │    His phone number, if you know it?          │ │
+│ │ 💬 How close are you: strong, normal, weak,  │ │  ← assistant reply (text)
+│ │    or just met? His phone number?             │ │
 │ └───────────────────────────────────────────────┘ │
 │ Name (Arabic):  أحمد سمير           ● filled      │  ← fields the assistant changed
 │ Profession:     مهندس برمجيات       ● filled      │     are marked until edited
 │ Organization:   فودافون             ● filled      │
 │ Skills:         Backend · Python (new)            │  ← "new" = not yet in the network
-│ Strength:       ○ strong ○ normal ○ weak          │
+│ Strength:       ○ strong ○ normal ○ weak ○ just  │
 │                                        [Save]     │
 └───────────────────────────────────────────────────┘
 ```

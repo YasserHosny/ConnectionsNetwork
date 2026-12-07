@@ -103,6 +103,7 @@ export const STRENGTH_OPTIONS: readonly Option<Strength>[] = [
   { value: 'strong', labelKey: 'person.strength.strong' },
   { value: 'normal', labelKey: 'person.strength.normal' },
   { value: 'weak', labelKey: 'person.strength.weak' },
+  { value: 'just_met', labelKey: 'person.strength.just_met' },
 ];
 
 export const SENIORITY_OPTIONS: readonly Option<Seniority>[] = [

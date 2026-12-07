@@ -259,6 +259,21 @@ describe('PersonPage', () => {
       expect(el().querySelector('.connection-notice')?.textContent).toContain('Connection updated.');
     });
 
+    it('offers four strengths, and sends Just met when it is chosen', async () => {
+      await open();
+      const select = el().querySelector('.connections li select.connection-strength') as HTMLSelectElement;
+      expect(Array.from(select.options).map((o) => o.value)).toEqual(['strong', 'normal', 'weak', 'just_met']);
+      expect(select.options[3].textContent?.trim()).toBe('Just met');
+
+      select.value = 'just_met';
+      select.dispatchEvent(new Event('change'));
+
+      const patch = http.expectOne('/api/v1/connections/k1');
+      expect(patch.request.body).toEqual({ strength: 'just_met' });
+      patch.flush({ id: 'k1' });
+      await expectRefresh();
+    });
+
     it('shows a translated error and the stored strength again when the change fails', async () => {
       await open();
       const select = el().querySelector('.connections li select.connection-strength') as HTMLSelectElement;

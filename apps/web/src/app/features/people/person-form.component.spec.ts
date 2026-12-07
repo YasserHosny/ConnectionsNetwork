@@ -4,6 +4,7 @@ import { ComponentFixture, TestBed, fakeAsync, tick } from '@angular/core/testin
 import { FormGroup } from '@angular/forms';
 import { provideRouter } from '@angular/router';
 import { provideTranslateService } from '@ngx-translate/core';
+import type { Strength } from '@connections/domain-types';
 import { Observable, Subject, of, throwError } from 'rxjs';
 
 import { ApiError } from '../../core/api.client';
@@ -15,7 +16,8 @@ import type { AssistantChanges } from './assistant/assistant.model';
 import { type PersonFormValue } from './person-form.model';
 import { PersonFormComponent } from './person-form.component';
 
-const AR_STRENGTH_HELP = 'أي شخص يمكنك مراسلته ويعرف من أنت. من قابلته مرة واحدة فقط: علاقة ضعيفة.';
+const AR_STRENGTH_HELP =
+  'أي شخص يمكنك مراسلته ويعرف من أنت. من قابلته مرة واحدة فقط: علاقة ضعيفة. من أعطاك كارته فقط وقد لا يعرف من أنت: عابرة.';
 
 describe('PersonFormComponent', () => {
   let fixture: ComponentFixture<PersonFormComponent>;
@@ -33,7 +35,7 @@ describe('PersonFormComponent', () => {
     input.dispatchEvent(new Event('input'));
   }
 
-  function chooseStrength(value: 'strong' | 'normal' | 'weak'): void {
+  function chooseStrength(value: Strength): void {
     (el().querySelector(`mat-radio-button[value="${value}"] input`) as HTMLInputElement).click();
   }
 
@@ -112,6 +114,28 @@ describe('PersonFormComponent', () => {
     create();
 
     expect(el().querySelector('.strength-help')?.textContent?.trim()).toBe(AR_STRENGTH_HELP);
+  });
+
+  it('offers four strengths, Just met last', () => {
+    const labels = () =>
+      Array.from(el().querySelectorAll('mat-radio-button')).map((b) => b.textContent?.trim());
+
+    create();
+    expect(labels()).toEqual(['Strong', 'Normal', 'Weak', 'Just met']);
+
+    TestBed.inject(LocaleService).setLocale('ar');
+    fixture.detectChanges();
+    expect(labels().at(-1)).toBe('عابرة');
+  });
+
+  it('submits Just met when it is chosen', async () => {
+    create();
+    setText('nameLatin', 'Sara Ali');
+    chooseStrength('just_met');
+
+    await submit();
+
+    expect(submitter.calls.mostRecent().args[0].strength).toBe('just_met');
   });
 
   it('keeps the optional fields collapsed under More details', () => {

@@ -71,6 +71,11 @@ describe('person form model', () => {
   });
 
   describe('parseFormValue', () => {
+    it('restores a draft with just_met, and an old draft with weak', () => {
+      expect(parseFormValue({ strength: 'just_met' })?.strength).toBe('just_met');
+      expect(parseFormValue({ strength: 'weak' })?.strength).toBe('weak');
+    });
+
     it('rejects anything that is not an object', () => {
       expect(parseFormValue(null)).toBeNull();
       expect(parseFormValue('draft')).toBeNull();

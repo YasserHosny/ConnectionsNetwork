@@ -5,7 +5,7 @@ import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { ActivatedRoute, Router, provideRouter } from '@angular/router';
 import { RouterTestingHarness } from '@angular/router/testing';
 import { provideTranslateService } from '@ngx-translate/core';
-import type { ContributorInfo } from '@connections/domain-types';
+import type { ContributorInfo, Strength } from '@connections/domain-types';
 
 import { AuthService } from '../../core/auth.service';
 import { DraftStore } from '../../core/draft.store';
@@ -67,11 +67,11 @@ describe('ContributePage', () => {
     input.dispatchEvent(new Event('input'));
   }
 
-  function chooseStrength(value: 'strong' | 'normal' | 'weak'): void {
+  function chooseStrength(value: Strength): void {
     (el().querySelector(`mat-radio-button[value="${value}"] input`) as HTMLInputElement).click();
   }
 
-  async function fillAndSubmit(name = 'Sara Ali', strength: 'strong' | 'normal' | 'weak' = 'normal'): Promise<void> {
+  async function fillAndSubmit(name = 'Sara Ali', strength: Strength = 'normal'): Promise<void> {
     setText('nameLatin', name);
     chooseStrength(strength);
     el().querySelector('form')?.dispatchEvent(new Event('submit'));

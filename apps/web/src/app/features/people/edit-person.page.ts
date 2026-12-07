@@ -97,7 +97,7 @@ export class EditPersonPage {
   /** Came from "Scan card": the form offers scanning a card (only that). */
   protected readonly scan = this.route.queryParamMap.get('scan') === '1';
   protected readonly state = signal<LoadState>('loading');
-  /** With `scan`: the assistant is not available (or its status failed), so no card can be read. */
+  /** With `scan`: card scan is not available (or the status failed), so no card can be read. */
   protected readonly scanUnavailable = signal(false);
   /** Saved; the cards read are being attached before the page moves on. */
   protected readonly attaching = signal(false);
@@ -120,7 +120,7 @@ export class EditPersonPage {
           catchError(() => of(null)),
           takeUntilDestroyed(),
         )
-        .subscribe((status) => this.scanUnavailable.set(status?.available !== true));
+        .subscribe((status) => this.scanUnavailable.set(status?.cards !== true));
     }
     this.load();
   }

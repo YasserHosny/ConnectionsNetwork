@@ -189,6 +189,21 @@ describe('EditPersonPage', () => {
       await openScan();
 
       expect(el().querySelector('app-assistant-panel .assistant')).toBeNull();
+      expect(el().querySelector('.scan-unavailable')?.textContent).toContain("Card scanning isn't available right now.");
+    });
+
+    it('a card read before a reload is still attached when the restored draft is saved', async () => {
+      assistant.scanCard.and.returnValue(of(cardDraft('up-1')));
+      await openScan();
+      await scan();
+
+      fixture.destroy();
+      await openScan();
+      el().querySelector('form')?.dispatchEvent(new Event('submit'));
+      http.expectOne('/api/v1/people/p-7').flush(PERSON);
+      await settle();
+
+      expect(http.expectOne('/api/v1/people/p-7/cards').request.body).toEqual({ upload_id: 'up-1' });
     });
 
     it('reads the card in update mode into the form', async () => {

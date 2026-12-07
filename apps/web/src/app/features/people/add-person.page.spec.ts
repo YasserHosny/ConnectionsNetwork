@@ -428,6 +428,73 @@ describe('AddPersonPage', () => {
         expect(navigate).toHaveBeenCalledWith('/people/new-1', { state: { justAdded: true } });
       });
 
+      async function reload(): Promise<void> {
+        fixture.destroy();
+        open();
+        await settle();
+      }
+
+      it('a card read before a reload is still attached when the restored draft is saved', async () => {
+        assistant.scanCard.and.returnValue(of(cardDraft('up-1')));
+        open();
+        await scan();
+
+        await reload();
+        fillAndSubmit();
+        http.expectOne('/api/v1/people').flush(createdPerson('new-1'));
+        await settle();
+
+        expect(http.expectOne('/api/v1/people/new-1/cards').request.body).toEqual({ upload_id: 'up-1' });
+        expect(drafts.load('add-person')).toBeNull();
+      });
+
+      it('Retry of a save that failed before a reload attaches the card too', async () => {
+        assistant.scanCard.and.returnValue(of(cardDraft('up-1')));
+        open();
+        await scan();
+        fillAndSubmit();
+        http.expectOne('/api/v1/people').error(new ProgressEvent('error'));
+        await settle();
+
+        await reload();
+        (el().querySelector('button.retry') as HTMLButtonElement).click();
+        http.expectOne('/api/v1/people').flush(createdPerson('new-1'));
+        await settle();
+
+        expect(http.expectOne('/api/v1/people/new-1/cards').request.body).toEqual({ upload_id: 'up-1' });
+      });
+
+      it('discarding the restored draft drops its card', async () => {
+        assistant.scanCard.and.returnValue(of(cardDraft('up-1')));
+        open();
+        await scan();
+        await reload();
+
+        (el().querySelector('button.discard') as HTMLButtonElement).click();
+        await settle();
+        fillAndSubmit();
+        http.expectOne('/api/v1/people').flush(createdPerson('new-1'));
+        await settle();
+
+        http.expectNone('/api/v1/people/new-1/cards');
+      });
+
+      it('a draft whose cards were read on another page attaches none of them', async () => {
+        drafts.save('add-person', {
+          nameLatin: 'Sara Draft',
+          strength: 'strong',
+          cardUploads: ['up-9'],
+          cardUploadsFor: 'edit-person:p-1',
+        });
+        open();
+
+        el().querySelector('form')?.dispatchEvent(new Event('submit'));
+        http.expectOne('/api/v1/people').flush(createdPerson('new-1'));
+        await settle();
+
+        http.expectNone('/api/v1/people/new-1/cards');
+      });
+
       it('nothing is attached when no card was scanned', async () => {
         open();
 

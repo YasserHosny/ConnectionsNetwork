@@ -4,12 +4,14 @@ import {
   Component,
   DestroyRef,
   computed,
+  effect,
   Injector,
   OnInit,
   inject,
   input,
   output,
   signal,
+  untracked,
   viewChild,
   viewChildren,
 } from '@angular/core';
@@ -177,7 +179,16 @@ interface DraftMeta {
   /** Whose draft it is (the contributor link's token digest), when the form is given a `draftOwner`. */
   draftOwner?: string;
   savedAt?: string;
+  /**
+   * The card uploads read but not attached yet, so a Save or Retry after a reload still attaches
+   * them; `cardUploadsFor` is the draft key they were read under (they are dropped elsewhere).
+   */
+  cardUploads?: string[];
+  cardUploadsFor?: string;
 }
+
+/** What a stored card upload id may look like (the API's are UUIDs). */
+const UPLOAD_ID_PATTERN = /^[\w-]{1,64}$/;
 
 const nameRequired = (group: AbstractControl): ValidationErrors | null =>
   hasName({ nameAr: group.get('nameAr')?.value ?? '', nameLatin: group.get('nameLatin')?.value ?? '' })
@@ -195,7 +206,8 @@ const nameRequired = (group: AbstractControl): ValidationErrors | null =>
  * or server error, or because the session ended (401, `mfa_required`), the value is kept on this
  * device under `draftKey` and a retry is offered; a draft found on open is restored; a successful
  * save clears it. A draft given a `draftOwner` is restored only for that owner, and one older than
- * `draftMaxAgeDays` is dropped.
+ * `draftMaxAgeDays` is dropped. A card read is kept at once, with the ids of its pending uploads,
+ * so Save or Retry after a reload still attaches it.
  *
  * Every submission carries an Idempotency-Key (the submitter's second argument): the same key on
  * a retry, and in the draft, so resubmitting after a lost answer never creates the person twice.
@@ -710,6 +722,8 @@ export class PersonFormComponent implements OnInit, AssistantFormHost {
   private readonly openedGeneration = this.drafts.generation;
   /** An edit not yet kept as a draft (the pause has not passed). */
   private typedPending = false;
+  /** Card uploads a restored draft carried (read before a reload): attached like the panel's. */
+  private readonly restoredCardUploads = signal<readonly string[]>([]);
   /** True while the assistant's own patch runs: its changes are not the admin's edits. */
   private assistantPatching = false;
   private readonly marked = signal<ReadonlySet<string>>(new Set());
@@ -823,6 +837,13 @@ export class PersonFormComponent implements OnInit, AssistantFormHost {
           if (!this.assistantPatching) this.unmark(field);
         });
     }
+    // A card read is kept at once, even when it changed no field: Save must still attach it.
+    effect(
+      () => {
+        if (this.assistantPanel()?.cardUploadIds().length) untracked(() => this.keepTypedDraft());
+      },
+      { injector: this.injector },
+    );
     const flush = () => {
       if (this.typedPending) this.keepTypedDraft();
     };
@@ -834,11 +855,13 @@ export class PersonFormComponent implements OnInit, AssistantFormHost {
   }
 
   /**
-   * The card uploads the assistant read, for the page to attach once the save succeeds (the panel
-   * keeps them: the form only reports them). None when the assistant is not shown.
+   * The card uploads the assistant read, for the page to attach once the save succeeds: the
+   * panel's, and those a restored draft carried (read before a reload). They are kept with the
+   * draft and dropped with it (Discard, Start over) and after a successful save.
    */
   cardUploads(): readonly string[] {
-    return this.assistantPanel()?.cardUploadIds() ?? [];
+    const read = this.assistantPanel()?.cardUploadIds() ?? [];
+    return [...new Set([...this.restoredCardUploads(), ...read])];
   }
 
   /** The form as it stands, for the assistant (blank rows included: the panel drops them). */
@@ -965,6 +988,7 @@ export class PersonFormComponent implements OnInit, AssistantFormHost {
   protected discardDraft(): void {
     this.drafts.clear(this.draftKey());
     this.idempotencyKey = null;
+    this.restoredCardUploads.set([]);
     this.apply(this.startingValue());
     this.clearAssistantMarks();
     this.resets.update((n) => n + 1);
@@ -1021,6 +1045,7 @@ export class PersonFormComponent implements OnInit, AssistantFormHost {
         if (confirmed !== true || !failed || this.busy()) return;
         this.drafts.clear(this.draftKey());
         this.idempotencyKey = null;
+        this.restoredCardUploads.set([]);
         // Unlock first: apply() rebuilds the contact and social-link rows, and the add-row
         // helpers refuse to add rows to a locked form.
         this.unlock();
@@ -1063,6 +1088,8 @@ export class PersonFormComponent implements OnInit, AssistantFormHost {
           this.unlock();
           this.drafts.clear(this.draftKey());
           this.saved.emit(result);
+          // The page took them while handling `saved`; the next entry starts without them.
+          this.restoredCardUploads.set([]);
         },
         error: (failure: unknown) => this.onFailure(failure, value, key, generation),
       });
@@ -1121,7 +1148,7 @@ export class PersonFormComponent implements OnInit, AssistantFormHost {
     const signedOutSince = this.drafts.generation !== this.openedGeneration;
     if (signedOutSince || this.busy() || this.done() || this.locked()) return;
     const value = this.currentValue();
-    if (JSON.stringify(value) === JSON.stringify(this.startingValue())) {
+    if (JSON.stringify(value) === JSON.stringify(this.startingValue()) && !this.cardUploads().length) {
       this.drafts.clear(this.draftKey());
       return;
     }
@@ -1133,6 +1160,11 @@ export class PersonFormComponent implements OnInit, AssistantFormHost {
     if (idempotencyKey !== null) meta.idempotencyKey = idempotencyKey;
     const owner = this.draftOwner();
     if (owner !== null) meta.draftOwner = owner;
+    const uploads = this.cardUploads();
+    if (uploads.length) {
+      meta.cardUploads = [...uploads];
+      meta.cardUploadsFor = this.draftKey();
+    }
     this.drafts.save(this.draftKey(), { ...value, ...meta });
   }
 
@@ -1156,6 +1188,9 @@ export class PersonFormComponent implements OnInit, AssistantFormHost {
     }
     const key = meta.idempotencyKey;
     this.idempotencyKey = typeof key === 'string' && IDEMPOTENCY_KEY_PATTERN.test(key) ? key : null;
+    // Cards read for another page or person are never attached here.
+    const uploads = meta.cardUploadsFor === this.draftKey() && Array.isArray(meta.cardUploads) ? meta.cardUploads : [];
+    this.restoredCardUploads.set(uploads.filter((id) => typeof id === 'string' && UPLOAD_ID_PATTERN.test(id)));
     return { value, idempotencyKey: this.idempotencyKey };
   }
 

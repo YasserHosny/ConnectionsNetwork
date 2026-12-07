@@ -1283,6 +1283,32 @@ describe('PersonFormComponent', () => {
         expect(marked()).toEqual(['industries', 'skills', 'socialLinks']);
       });
 
+      it('never clears a saved field, even when the answer clears it', () => {
+        create({
+          mode: 'edit',
+          draftKey: 'edit-person:p-7',
+          initial: { ...EXISTING, city: 'Cairo', seniority: 'manager', availableFor: ['freelance'] },
+        });
+
+        update({
+          organization: null,
+          city: null,
+          seniority: null,
+          availableFor: null,
+          contacts: null,
+          headline: 'Engineer',
+        });
+
+        const value = form().assistantValue();
+        expect(value.organization).toBe('Acme');
+        expect(value.city).toBe('Cairo');
+        expect(value.seniority).toBe('manager');
+        expect(value.availableFor).toEqual(['freelance']);
+        expect(value.contacts).toEqual([{ kind: 'phone', value: '01012345678' }]);
+        expect(value.headline).toBe('Engineer');
+        expect(marked()).toEqual(['headline']);
+      });
+
       it('marks nothing for lists the answer only repeats', () => {
         create({ mode: 'edit', draftKey: 'edit-person:p-7', initial: EXISTING });
 

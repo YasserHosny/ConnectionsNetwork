@@ -35,6 +35,9 @@ services:
       # depend_on the gateway, so the stack starts without it.
       AG_GATEWAY_URL: http://assistant-gateway:8100
       AG_GATEWAY_KEY: ${AG_GATEWAY_KEY:-}
+      # Card scan. Optional: the service-role key, for the private person-cards bucket. Empty (the
+      # default) turns card images off; the api treats a blank value as unset.
+      SUPABASE_STORAGE_KEY: ${SUPABASE_STORAGE_KEY:-}
       # Nginx is a different container here, so its address is on the compose network, not
       # localhost (the image default). Never "*".
       FORWARDED_ALLOW_IPS: ${FORWARDED_ALLOW_IPS:-172.16.0.0/12}

@@ -44,15 +44,26 @@ class Settings(BaseSettings):
     assistant_gateway_url: str | None = Field(default=None, validation_alias="AG_GATEWAY_URL")
     assistant_gateway_key: SecretStr | None = Field(default=None, validation_alias="AG_GATEWAY_KEY")
 
+    # Card images (business-card scan). The service-role key, held by the API alone: it reaches the
+    # private card bucket through Storage's REST API. Optional: unset, card routes answer 503
+    # `cards_not_configured`.
+    supabase_storage_key: SecretStr | None = Field(
+        default=None, validation_alias="SUPABASE_STORAGE_KEY"
+    )
+    card_bucket: str = Field(default="person-cards", validation_alias="CARD_BUCKET")
+
     @property
     def assistant_configured(self) -> bool:
         return bool(self.assistant_gateway_url) and self.assistant_gateway_key is not None
 
-    @field_validator("assistant_gateway_url", "assistant_gateway_key", mode="before")
+    @field_validator(
+        "assistant_gateway_url", "assistant_gateway_key", "supabase_storage_key", mode="before"
+    )
     @classmethod
     def blank_gateway_setting_is_unset(cls, value: object) -> object:
         # docker-compose passes `AG_GATEWAY_KEY: ${AG_GATEWAY_KEY:-}`, so "off" arrives as an
         # empty string. A blank value must mean the assistant is off, not a configured "" key.
+        # The same holds for SUPABASE_STORAGE_KEY: blank means card storage is off.
         if isinstance(value, str) and not value.strip():
             return None
         return value

@@ -107,3 +107,23 @@ def test_a_blank_gateway_variable_counts_as_unset(
         assert settings.assistant_gateway_key is None
     else:
         assert settings.assistant_gateway_url is None
+
+
+def test_card_storage_is_off_by_default_and_the_bucket_is_person_cards(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("SUPABASE_STORAGE_KEY", raising=False)
+
+    settings = Settings()
+
+    assert settings.supabase_storage_key is None
+    assert settings.card_bucket == "person-cards"
+
+
+def test_the_storage_key_is_a_secret(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("SUPABASE_STORAGE_KEY", "service-role-key-xyz")
+
+    settings = Settings()
+
+    assert settings.supabase_storage_key is not None
+    assert "service-role-key-xyz" not in repr(settings)

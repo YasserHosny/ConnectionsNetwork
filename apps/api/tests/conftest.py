@@ -37,7 +37,8 @@ for _key, _value in TEST_ENV.items():
     os.environ.setdefault(_key, _value)
 
 # The assistant stays off unless a test turns it on, whatever the developer's shell exports.
-ASSISTANT_ENV = ("AG_GATEWAY_URL", "AG_GATEWAY_KEY")
+# Card storage is likewise off unless a test sets the key.
+ASSISTANT_ENV = ("AG_GATEWAY_URL", "AG_GATEWAY_KEY", "SUPABASE_STORAGE_KEY", "CARD_BUCKET")
 for _key in ASSISTANT_ENV:
     os.environ.pop(_key, None)
 

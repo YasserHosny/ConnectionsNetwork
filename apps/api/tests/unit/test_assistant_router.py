@@ -1211,3 +1211,12 @@ def test_a_failed_card_draft_logs_its_code_and_never_text(
 
     assert r.status_code == 502
     assert_log_line(caplog, status=502, code="assistant_failed")
+
+
+def test_the_card_date_is_today_in_cairo_not_utc() -> None:
+    from datetime import UTC, date, datetime
+
+    # 22:30 UTC on 7 December is 00:30 on 8 December in Cairo (UTC+2).
+    assert router_module._today(datetime(2026, 12, 7, 22, 30, tzinfo=UTC)) == date(2026, 12, 8)
+    # Midday: the same day either way.
+    assert router_module._today(datetime(2026, 12, 7, 10, 0, tzinfo=UTC)) == date(2026, 12, 7)

@@ -316,8 +316,17 @@ def _delete_expired(
 
 
 def _discard(admin: AdminContext, storage: CardStorage, upload_id: UUID) -> None:
-    """Undo a failed scan's upload: its row, then its objects. A failure here is logged, so the
-    scan's own error is the one the admin sees; a row left behind expires like any other."""
+    """Undo a failed scan's upload: its objects, then its row, as `_delete_expired` does. When the
+    objects cannot be deleted the row is kept, so the sweep finds them once it expires. A failure
+    here is logged, so the scan's own error is the one the admin sees."""
+    try:
+        storage.delete_prefix(pending_prefix(admin.network_id, upload_id))
+    except StorageError as exc:
+        logger.warning(
+            "card upload discard failed",
+            extra={"card_upload_id": str(upload_id), "operation": exc.operation},
+        )
+        return
     try:
         with db.user_tx(admin.claims) as conn:
             delete_uploads(conn, [upload_id])
@@ -326,14 +335,6 @@ def _discard(admin: AdminContext, storage: CardStorage, upload_id: UUID) -> None
             "card upload discard failed: %s",
             type(exc).__name__,
             extra={"card_upload_id": str(upload_id)},
-        )
-        return
-    try:
-        storage.delete_prefix(pending_prefix(admin.network_id, upload_id))
-    except StorageError as exc:
-        logger.warning(
-            "card upload discard failed",
-            extra={"card_upload_id": str(upload_id), "operation": exc.operation},
         )
 
 

@@ -987,6 +987,29 @@ def test_a_gateway_failure_passes_its_code_and_discards_the_upload(
     assert storage.deleted == [pending(upload_id)]
 
 
+class FailingPendingDelete(FakeStorage):
+    """Storage that is up for puts but fails to delete any pending folder."""
+
+    def delete_prefix(self, prefix: str) -> None:
+        if "/pending/" in prefix:
+            raise StorageError("delete", "status 500")
+        super().delete_prefix(prefix)
+
+
+def test_a_failed_discard_keeps_the_row_so_the_sweep_retries(uploads: FakeUploads) -> None:
+    storage = FailingPendingDelete()
+    client = build_card_client(FakeLlm(error=AssistantError(502, "assistant_failed", "x")), storage)
+
+    r = post_card(client)
+
+    assert r.status_code == 502
+    upload_id = uploads.created[0]["id"]
+    # The photos are still in pending/, so the row stays for the 24 h sweep to find them.
+    assert f"{pending(upload_id)}/front.jpg" in storage.objects
+    assert uploads.deleted == []
+    assert upload_id in uploads.rows
+
+
 def test_a_turn_too_large_for_the_gateway_is_413_and_discards_the_upload(
     uploads: FakeUploads, monkeypatch: pytest.MonkeyPatch
 ) -> None:

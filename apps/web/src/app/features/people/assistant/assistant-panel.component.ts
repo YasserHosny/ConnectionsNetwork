@@ -252,7 +252,7 @@ interface SpeechSession {
               <button
                 type="button"
                 class="remove"
-                [attr.aria-label]="'person.assistant.scan.remove' | translate"
+                [attr.aria-label]="'person.assistant.scan.removeFront' | translate"
                 [disabled]="sending()"
                 (click)="removePhoto('front')"
               >
@@ -265,7 +265,7 @@ interface SpeechSession {
                 <button
                   type="button"
                   class="remove"
-                  [attr.aria-label]="'person.assistant.scan.remove' | translate"
+                  [attr.aria-label]="'person.assistant.scan.removeBack' | translate"
                   [disabled]="sending()"
                   (click)="removePhoto('back')"
                 >

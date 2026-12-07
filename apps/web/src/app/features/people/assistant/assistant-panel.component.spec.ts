@@ -1060,6 +1060,24 @@ describe('AssistantPanelComponent', () => {
       expect(form().cardUploads()).toEqual(['up-1']);
     });
 
+    it('names each x by its side, so a screen reader can tell them apart', async () => {
+      create();
+      await scanned();
+      await choose(backInput()!, await photo('back.png'), 2);
+
+      const labels = [...el().querySelectorAll('app-assistant-panel .scan-preview button.remove')].map((b) =>
+        b.getAttribute('aria-label'),
+      );
+      expect(labels).toEqual(['Remove front photo', 'Remove back photo']);
+
+      TestBed.inject(LocaleService).setLocale('ar');
+      fixture.detectChanges();
+      const arabic = [...el().querySelectorAll('app-assistant-panel .scan-preview button.remove')].map((b) =>
+        b.getAttribute('aria-label'),
+      );
+      expect(arabic).toEqual(['احذف صورة الوش', 'احذف صورة الضهر']);
+    });
+
     it('sends the back too once added, and an x takes a photo away', async () => {
       create();
       await scanned();

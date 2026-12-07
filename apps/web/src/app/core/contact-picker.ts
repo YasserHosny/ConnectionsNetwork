@@ -1,3 +1,5 @@
+import type { ContactCard } from './contact-card';
+
 /** What the Contact Picker API returns for one contact: every property is a list of strings. */
 interface PickedEntry {
   name?: string[];
@@ -7,12 +9,6 @@ interface PickedEntry {
 
 interface ContactsManager {
   select(properties: string[], options?: { multiple?: boolean }): Promise<PickedEntry[]>;
-}
-
-export interface PickedContact {
-  name?: string;
-  tel?: string;
-  email?: string;
 }
 
 function contactsManager(): ContactsManager | null {
@@ -25,26 +21,22 @@ export function isContactPickerSupported(): boolean {
   return contactsManager() !== null;
 }
 
-const first = (values: string[] | undefined): string | undefined => values?.[0]?.trim() || undefined;
+const filled = (values: string[] | undefined): string[] => (values ?? []).map((v) => v.trim()).filter(Boolean);
 
 /**
- * Asks the person to pick one contact and returns its name, first phone and first email. It
- * resolves null when the API is missing, nothing was picked, or the picker was dismissed or failed.
+ * Asks the person to pick one contact and returns its name, phones and emails. It resolves null
+ * when the API is missing, nothing was picked, or the picker was dismissed or failed.
  */
-export async function pickContact(): Promise<PickedContact | null> {
+export async function pickContact(): Promise<ContactCard | null> {
   const manager = contactsManager();
   if (!manager) return null;
   try {
     const [entry] = await manager.select(['name', 'tel', 'email'], { multiple: false });
     if (!entry) return null;
-    const picked: PickedContact = {};
-    const name = first(entry.name);
-    const tel = first(entry.tel);
-    const email = first(entry.email);
+    const picked: ContactCard = { tels: filled(entry.tel), emails: filled(entry.email) };
+    const [name] = filled(entry.name);
     if (name) picked.name = name;
-    if (tel) picked.tel = tel;
-    if (email) picked.email = email;
-    return Object.keys(picked).length ? picked : null;
+    return name || picked.tels.length || picked.emails.length ? picked : null;
   } catch {
     return null;
   }

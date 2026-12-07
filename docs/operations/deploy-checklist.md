@@ -102,8 +102,8 @@ supabase migration up --db-url "$SESSION_URL"
 ```
 
 Never run migrations from the deploy workflow and never through the transaction pooler (it does not
-keep session state). Verify: `supabase migration list --db-url "$SESSION_URL"` shows all nine
-migrations (`20261119000001` to `20261119000009`) as applied, locally and remotely, and:
+keep session state). Verify: `supabase migration list --db-url "$SESSION_URL"` shows all ten
+migrations (`20261119000001` to `20261207000001`) as applied, locally and remotely, and:
 
 ```sql
 select public.similarity('ahmed', 'ahmad');   -- a number, not an error

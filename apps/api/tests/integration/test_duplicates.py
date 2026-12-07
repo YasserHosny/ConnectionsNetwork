@@ -519,6 +519,10 @@ def test_merge_connected_pair_no_self_loop(
         ("normal", "weak", "normal"),
         ("weak", "normal", "normal"),
         ("normal", "normal", "normal"),
+        ("just_met", "weak", "weak"),
+        ("weak", "just_met", "weak"),
+        ("just_met", "strong", "strong"),
+        ("just_met", "just_met", "just_met"),
     ],
 )
 def test_merge_shared_neighbor_keeps_stronger(

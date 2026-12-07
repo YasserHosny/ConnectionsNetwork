@@ -46,8 +46,10 @@ apps:
 
       person_scan:
         # Card scan: a photo of a business card (up to 2 images, 1.5 MB each) becomes a draft
-        # person. Shares the app's monthly and per-user caps. Model and effort are placeholders
-        # until the card trial (docs/superpowers/specs/2026-12-07-card-scan-design.md) sets them.
+        # person. Shares the app's monthly and per-user caps. Set by the card trial of 2026-12-07
+        # (docs/superpowers/assistant-gateway-followups.md, V16): Sonnet 5.5 medium read two real
+        # cards at 100% field accuracy with nothing invented; low scored 94.7%, Haiku 4.5 73.7%
+        # with two invented values.
         model: claude-sonnet-5-5
         effort: medium
         max_output_tokens: 2000

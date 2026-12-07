@@ -352,6 +352,9 @@ def test_committed_files_load() -> None:
         # Card scan is a second use case of the same app; only it takes images.
         assert person_add.max_images == 0
         person_scan = cfg.apps["connections"].use_cases["person_scan"]
+        # Set from the card trial of 2026-12-07 (follow-ups, V16).
+        assert (person_scan.model, person_scan.effort) == ("claude-sonnet-5-5", "medium")
+        assert person_scan.max_output_tokens == 2000
         assert person_scan.max_images == 2
         assert person_scan.max_image_bytes == 1_500_000
 

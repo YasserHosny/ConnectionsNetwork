@@ -92,6 +92,11 @@ def attach_card(
     back (including one whose move reported a failure but may have happened) and releases the
     claim (Save can be retried); if that fails too, both folders are deleted (the admin scans
     again). A failed move answers 503 `cards_unavailable`; a person deleted meanwhile 404.
+
+    An error from step 3 may come after the server committed (the connection dropped while
+    COMMIT was answered), so a new transaction first looks for the card: when it is there, the
+    Save answers with it and nothing is undone. When even that cannot be told, nothing is undone
+    either: the claimed row stays and the sweep deletes both folders if no card was saved.
     """
     card_id = uuid4()
     prefix = card_prefix(admin.network_id, person_id, card_id)
@@ -136,6 +141,21 @@ def attach_card(
             type(exc).__name__,
             extra={"card_upload_id": str(upload_id)},
         )
+        try:
+            saved = _card_saved(admin, person_id, upload_id)
+        except psycopg.Error as check:
+            logger.warning(
+                "card attach check failed: %s",
+                type(check).__name__,
+                extra={"card_upload_id": str(upload_id)},
+            )
+            raise exc from None
+        if saved is not None:
+            logger.info(
+                "card attached despite a commit error",
+                extra={"card_id": str(saved.id), "card_upload_id": str(upload_id)},
+            )
+            return saved
         _undo_moves(admin, storage, upload, prefix, list(upload.sides))
         if isinstance(exc, errors.ForeignKeyViolation):
             raise NotFoundError() from None
@@ -147,6 +167,12 @@ def attach_card(
 
 class _UploadSwept(Exception):
     """The claimed row was gone at the final step: roll back, insert no card."""
+
+
+def _card_saved(admin: AdminContext, person_id: UUID, upload_id: UUID) -> CardOut | None:
+    """The card saved from the upload, looked up in a transaction of its own."""
+    with db.user_tx(admin.claims) as conn:
+        return _card_saved_from(conn, person_id, upload_id)
 
 
 def _card_saved_from(conn: Conn, person_id: UUID, upload_id: UUID) -> CardOut | None:
@@ -200,14 +226,19 @@ def _undo_moves(
         for side in moved:
             storage.move(f"{prefix}/{side}.jpg", pending_key(admin.network_id, upload.id, side))
         with db.user_tx(admin.claims) as conn:
-            release_upload(conn, upload.id)
-        return
+            released = release_upload(conn, upload.id, prefix)
     except (StorageError, psycopg.Error) as exc:
         logger.warning(
             "card attach undo failed: %s",
             type(exc).__name__,
             extra={"card_upload_id": str(upload.id)},
         )
+    else:
+        if not released:
+            # The claim is gone (swept): nothing would ever find these objects again.
+            logger.warning("card attach claim lost", extra={"card_upload_id": str(upload.id)})
+            _delete_quietly(storage, pending, card_upload_id=upload.id)
+        return
     deleted = [
         _delete_quietly(storage, folder, card_upload_id=upload.id) for folder in (prefix, pending)
     ]

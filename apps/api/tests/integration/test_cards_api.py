@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import os
 from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from datetime import datetime
 from typing import Any
 from urllib.parse import urlsplit
@@ -33,6 +34,8 @@ from integration.helpers import (
 
 from connections_api import db
 from connections_api.main import create_app
+from connections_api.modules.assistant.card_uploads import release_upload
+from connections_api.modules.cards import service as card_service
 from connections_api.shared.logging import redact
 from connections_api.shared.storage import StorageError, get_storage
 
@@ -461,6 +464,110 @@ def test_a_failed_insert_puts_the_upload_back(
     assert r.status_code == 404
     assert r.json()["code"] == "not_found"
     assert storage.objects == before
+    assert claim(conn, upload_id) == (False, None)
+
+
+def test_a_commit_error_after_the_card_was_saved_keeps_the_card(
+    conn: psycopg.Connection[Any],
+    network: NetworkFixture,
+    person: UUID,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The connection drops while COMMIT is answered, but the server did commit: the card stays
+    where its row says, and the Save answers with it."""
+    storage = FakeStorage()
+    upload_id = pending_upload(conn, network, storage)
+    finishing = {"now": False}
+    real_finish, real_user_tx = card_service.finish_upload, db.user_tx
+
+    def finish(tx: psycopg.Connection[Any], upload: UUID, prefix: str) -> bool:
+        finishing["now"] = True
+        return real_finish(tx, upload, prefix)
+
+    @contextmanager
+    def user_tx(claims: dict[str, str]) -> Iterator[psycopg.Connection[Any]]:
+        with real_user_tx(claims) as tx:
+            yield tx
+        if finishing["now"]:  # committed; the client never heard back
+            finishing["now"] = False
+            raise psycopg.OperationalError("server closed the connection unexpectedly")
+
+    monkeypatch.setattr(card_service, "finish_upload", finish)
+    monkeypatch.setattr(db, "user_tx", user_tx)
+    client = client_for(network.admin_claims, storage)
+
+    r = attach(client, person, upload_id)
+
+    assert r.status_code == 201, r.text
+    [(card_id, prefix, has_back)] = cards(conn, person)
+    assert r.json()["id"] == str(card_id)
+    assert has_back
+    assert uploads(conn, network) == []
+    assert sorted(k for k in storage.objects if k.startswith(prefix + "/")) == [
+        f"{prefix}/back.jpg",
+        f"{prefix}/front.jpg",
+        f"{prefix}/thumb.jpg",
+    ]
+    assert not any("/pending/" in k for k in storage.objects)
+
+
+def test_a_commit_error_that_cannot_be_checked_undoes_nothing(
+    conn: psycopg.Connection[Any],
+    network: NetworkFixture,
+    person: UUID,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """COMMIT's answer is lost and so is the database: whether the card was saved cannot be
+    told, so the objects stay in the card folder (a saved card keeps its images; an unsaved one
+    is swept with its claimed row)."""
+    storage = FakeStorage()
+    upload_id = pending_upload(conn, network, storage)
+    state = {"finishing": False, "down": False}
+    real_finish, real_user_tx = card_service.finish_upload, db.user_tx
+
+    def finish(tx: psycopg.Connection[Any], upload: UUID, prefix: str) -> bool:
+        state["finishing"] = True
+        return real_finish(tx, upload, prefix)
+
+    @contextmanager
+    def user_tx(claims: dict[str, str]) -> Iterator[psycopg.Connection[Any]]:
+        if state["down"]:
+            raise psycopg.OperationalError("connection refused")
+        with real_user_tx(claims) as tx:
+            yield tx
+        if state["finishing"]:
+            state["down"] = True
+            raise psycopg.OperationalError("server closed the connection unexpectedly")
+
+    monkeypatch.setattr(card_service, "finish_upload", finish)
+    monkeypatch.setattr(db, "user_tx", user_tx)
+    client = client_for(network.admin_claims, storage)
+
+    with pytest.raises(psycopg.OperationalError):
+        attach(client, person, upload_id)
+
+    [(_, prefix, _)] = cards(conn, person)
+    assert {k for k in storage.objects if k.startswith(prefix + "/")} == {
+        f"{prefix}/{side}.jpg" for side in ("front", "back", "thumb")
+    }
+    assert not any("/pending/" in k for k in storage.objects)
+
+
+def test_a_release_only_undoes_the_claim_for_its_own_card_folder(
+    conn: psycopg.Connection[Any], network: NetworkFixture, person: UUID
+) -> None:
+    upload_id = pending_upload(conn, network, FakeStorage())
+    mine = f"{network.network_id}/{person}/{uuid4()}"
+    other = f"{network.network_id}/{person}/{uuid4()}"
+    conn.execute(
+        "update card_upload set claimed_at = now(), card_prefix = %s where id = %s",
+        (other, upload_id),
+    )
+
+    assert release_upload(conn, upload_id, mine) is False
+    assert claim(conn, upload_id) == (True, other)
+
+    assert release_upload(conn, upload_id, other) is True
     assert claim(conn, upload_id) == (False, None)
 
 

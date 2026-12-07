@@ -109,12 +109,15 @@ def claim_upload(
     return None if row is None else PendingUpload(*row)
 
 
-def release_upload(conn: psycopg.Connection[Any], upload_id: UUID) -> None:
-    """Undo a claim whose objects are back in pending: the upload can be saved again."""
-    conn.execute(
-        "update public.card_upload set claimed_at = null, card_prefix = null where id = %s",
-        (upload_id,),
-    )
+def release_upload(conn: psycopg.Connection[Any], upload_id: UUID, card_prefix: str) -> bool:
+    """Undo the claim for `card_prefix` once its objects are back in pending: the upload can be
+    saved again. False when the row is no longer claimed for that folder (saved or swept)."""
+    row = conn.execute(
+        "update public.card_upload set claimed_at = null, card_prefix = null"
+        " where id = %s and card_prefix = %s returning id",
+        (upload_id, card_prefix),
+    ).fetchone()
+    return row is not None
 
 
 def finish_upload(conn: psycopg.Connection[Any], upload_id: UUID, card_prefix: str) -> bool:

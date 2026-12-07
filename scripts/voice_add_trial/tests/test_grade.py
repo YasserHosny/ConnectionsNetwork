@@ -388,7 +388,10 @@ def test_repeated_available_for_values_count_once() -> None:
     ("reply", "asked"),
     [
         ("تمام. رقم تليفونه إيه؟", {"phone"}),
-        ("علاقتك بيه إيه: قوية ولا عادية ولا ضعيفة؟ وبيشتغل إيه؟", {"strength", "profession"}),
+        (
+            "علاقتك بيه إيه: قوية ولا عادية ولا ضعيفة ولا عابرة؟ وبيشتغل إيه؟",
+            {"strength", "profession"},
+        ),
         ("اسمه إيه؟", {"name"}),
         ("عنده مهارات إيه؟", {"skills"}),
         ("What's his phone number, and how well do you know him?", {"phone", "strength"}),
@@ -410,6 +413,8 @@ def test_repeated_available_for_values_count_once() -> None:
         ("Are you close?", {"strength"}),
         ("How close are you two?", {"strength"}),
         ("Can you disclose his number?", {"phone"}),
+        ("قوية ولا عادية ولا ضعيفة ولا عابرة؟", {"strength"}),
+        ("Strong, normal, weak or just met?", {"strength"}),
     ],
 )
 def test_asks_finds_the_tier_names_a_reply_asks_for(reply: str, asked: set[str]) -> None:
@@ -422,7 +427,7 @@ def test_asks_finds_the_tier_names_a_reply_asks_for(reply: str, asked: set[str])
         ("تعرف رقمه؟", False),  # asks for the phone, not the strength
         ("تعرف هو بيشتغل إيه؟", False),
         ("هو قريب منك قد إيه؟", True),
-        ("علاقتك بيه إيه: قوية ولا عادية ولا ضعيفة؟", True),
+        ("علاقتك بيه إيه: قوية ولا عادية ولا ضعيفة ولا عابرة؟", True),
     ],
 )
 def test_case_14_strength_or_ask_needs_a_real_strength_question(
@@ -564,9 +569,9 @@ def test_doing_nothing_scores_nothing_on_the_committed_cases(committed: TrialCas
         assert g.invented == [] and g.overwritten == [], c.id
         totals["fields"] += g.fields_total
         totals["required"] += g.required_total
-    # 50 positive field items (49 values/contains + case 4's declined); 15 required items
-    # (the name in 10 cases, strength in 5).
-    assert totals == {"fields": 50, "required": 15}
+    # 52 positive field items (51 values/contains + case 4's declined); 17 required items
+    # (the name in 11 cases, strength in 6).
+    assert totals == {"fields": 52, "required": 17}
 
 
 @pytest.mark.parametrize("label", ["ملابس", "الملابس"])

@@ -73,12 +73,14 @@ _RAW_ASK_KEYWORDS: dict[str, tuple[str, ...]] = {
         "علاقة",
         "قوية",
         "ضعيفة",
+        "عابرة",  # the fourth choice: just met
         "معرفة",
         " قريب",  # قريب / قريبة / قريبين, not تقريبا
         "strength",
         "relationship",
         "strong",
         "weak",
+        "just met",
         " close",  # not "disclose"
         "how well",
     ),

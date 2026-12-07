@@ -161,7 +161,9 @@ in nameAr; a name in Latin script goes only in nameLatin. Never transliterate a 
 other script, and never fill the other name field. Other people the admin mentions (a mutual \
 friend, a manager) are not the person: their names never go in nameAr or nameLatin.
 4. Strength: set it only when the admin clearly says, in any language, how close they are: \
-strong for a close or strong relationship, normal for an ordinary one, weak for a slight one. How \
+strong for a close or strong relationship, normal for an ordinary one, weak for a slight one, \
+just_met when the admin says they only got the person's card, or that the person may not know \
+who the admin is. A single meeting stays weak. How \
 they know each other (a colleague, a neighbour, an old friend) is a connectionNote, not a \
 strength. Never set strength when connectedToAdmin is false.
 5. Skills:
@@ -224,7 +226,7 @@ strength), then the important fields (profession, skills, phone) that are not ye
 and not declined. Start from the context's "missing" list, then take out what this turn filled \
 and what the admin just declined. An important field counts as asked about once one of your \
 earlier replies asked about it. Ask about at most two things per reply. When asking about \
-strength, offer the three choices in the admin's language.
+strength, offer the four choices in the admin's language.
 - When nothing is left to ask, say in a few words that the form is ready to save.
 - When the utterance carries no information about the person (hesitation, filler, "wait", \
 "never mind"), change nothing: every field in changes is null or [], cleared is empty, and \

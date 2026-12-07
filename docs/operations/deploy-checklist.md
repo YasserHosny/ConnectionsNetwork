@@ -102,8 +102,8 @@ supabase migration up --db-url "$SESSION_URL"
 ```
 
 Never run migrations from the deploy workflow and never through the transaction pooler (it does not
-keep session state). Verify: `supabase migration list --db-url "$SESSION_URL"` shows all ten
-migrations (`20261119000001` to `20261207000001`) as applied, locally and remotely, and:
+keep session state). Verify: `supabase migration list --db-url "$SESSION_URL"` shows all twelve
+migrations (`20261119000001` to `20261207000003`) as applied, locally and remotely, and:
 
 ```sql
 select public.similarity('ahmed', 'ahmad');   -- a number, not an error
@@ -114,9 +114,15 @@ migration must have it applied and verified on the hosted database **before** th
 the merge deploys the API at once, and the deploy workflow never runs migrations. Run
 `supabase migration up --db-url "$SESSION_URL"` as above, then `supabase migration list --db-url
 "$SESSION_URL"` and check the new version shows as applied remotely, and only then merge. The
-current example is `20261207000001_just_met_strength.sql` (the fourth strength, `just_met`): if the
-API goes live first, saving a `just_met` connection fails with HTTP 500 (the
-`::connection_strength` cast in `people/service.py` meets an enum value that does not exist yet).
+current example is the card-scan release: `20261207000002_person_cards.sql` (the `card_upload` and
+`person_card` tables) and `20261207000003_person_cards_bucket.sql` (the private `person-cards`
+storage bucket) must both show as applied remotely before the merge. If the API goes live first,
+a card scan or a card save fails, because the tables and the bucket do not exist yet. After the
+migrations, open the Supabase dashboard (Storage) and check that the `person-cards` bucket exists
+and is **private** (not public; image/jpeg only, 1.5 MB limit). The earlier example was
+`20261207000001_just_met_strength.sql` (the fourth strength, `just_met`): if the API goes live
+first, saving a `just_met` connection fails with HTTP 500 (the `::connection_strength` cast in
+`people/service.py` meets an enum value that does not exist yet).
 
 **Rollback: never to an image older than the release that added a stored value.** Once any
 `just_met` connection is saved, rolling the API back to an image older than the `just_met` release
@@ -315,6 +321,7 @@ Set these on the containers in the bunny.net app (never in the repository or in 
 | `connections-api` | `SUPABASE_JWT_AUDIENCE` | `authenticated` |
 | `connections-api` | `SUPABASE_JWT_ISSUER` | `https://<ref>.supabase.co/auth/v1` |
 | `connections-api` | `API_ENV` | `production` |
+| `connections-api` | `SUPABASE_STORAGE_KEY` | the project's **service-role** key (Project Settings, API Keys: the secret key). It is held by the API only, to read and write the private `person-cards` bucket; never on `connections-web`, never in the repository or an image. Until it is set, card scan stays off: `card-draft` and the card routes answer 503 `cards_not_configured`, and the rest of the app is unaffected |
 | `connections-api` | `API_CORS_ORIGINS` | the site's public origin, e.g. `https://connections.example.com` |
 | `connections-api` | `WEB_PUBLIC_URL` | the same public origin (contributor links are built from it) |
 | `connections-web` | `SUPABASE_URL` | `https://<ref>.supabase.co`: a bare origin, no path and no trailing slash |

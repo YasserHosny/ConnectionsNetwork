@@ -16,6 +16,13 @@ The Supabase Free plan has no backups, and it pauses a project after 7 days with
    the deploy checklist's step 3 requires, it answers 404, which is fine), so the project is not paused. This step runs even when the backup
    failed.
 
+**Card images are not backed up.** The nightly dump is of the database only. The scanned card
+photos live in the private `person-cards` bucket in Supabase Storage, which is outside it. After a
+restore (or if the bucket is ever lost), a `person_card` row may point at an image that no longer
+exists; the person's page then shows "Image unavailable" for that card. Nothing else breaks: the
+details read from the card are in the person's form fields and notes, and the card can be scanned
+again from the person's page.
+
 The steps are in `scripts/backup.sh`; the workflow installs `postgresql-client-17`, `age` and `jq`
 and calls it. The file holds every contact value, so it is encrypted **before it leaves the
 runner**. Only the age *public* key is stored in GitHub; the private key never is.

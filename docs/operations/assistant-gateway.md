@@ -180,8 +180,8 @@ effect when the new container starts. There is no admin API and no database sett
   refuses to start. Check a provider's current price before adding one.
 - After raising a monthly cap, raise the Console workspace limit (step 4).
 - `person_scan` (card scan) is a second use case of the connections app, so it shares that app's
-  monthly and per-user caps. Its model and effort are placeholders until the card trial sets them;
-  change them here the same way. `max_images` and `max_image_bytes` bound the photos it accepts.
+  monthly and per-user caps. Its model and effort come from the card trial of 2026-12-07 (Sonnet 5.5,
+  medium effort, 2000 output tokens; follow-ups V16); change them here the same way. `max_images` and `max_image_bytes` bound the photos it accepts.
 
 ## 7. Reading spend
 

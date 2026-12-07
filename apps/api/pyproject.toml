@@ -25,6 +25,9 @@ dependencies = [
     "python-multipart>=0.0.20,<1",
     # Direct, not transitive: scripts/bootstrap_admin.py imports it (load_dotenv).
     "python-dotenv>=1.0,<2",
+    # The time-zone database for zoneinfo (the card date is in Africa/Cairo): the slim Python
+    # image does not ship /usr/share/zoneinfo.
+    "tzdata>=2024.1",
 ]
 
 [dependency-groups]

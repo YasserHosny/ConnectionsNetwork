@@ -352,9 +352,11 @@ Plan: `docs/superpowers/plans/2026-12-03-voice-add.md`. Turning it on:
     Images are served only through the API, as `data:` URLs, so the CSP is unchanged. Update scans
     merge on the server: items the model dropped are added back, strength is never changed, and
     the notes guard applies. Cost if wrong: a card to re-scan, or a detail to fix by hand.
-  - *Open, the owner's decision.* The Arabic button label "مسح كارت" may read as "erase a card"
-    (مسح can mean wipe). Suggested: "صوّر كارت" (photograph a card). It stays as is until the
-    owner chooses.
+  - *Done (2026-12-08, the owner's choice).* The Arabic button label is "صوّر كارت"
+    (photograph a card): "مسح كارت" could read as "erase a card" (مسح can mean wipe).
+  - *Done (2026-12-08).* The date on the notes block ("From the card (YYYY-MM-DD)") is today in
+    Cairo (`Africa/Cairo`), not UTC: a scan between midnight and 02:00/03:00 Cairo time showed
+    the day before.
   - *Open: card photos a failed delete leaves behind.* Log redaction masks digit runs, so the
     UUIDs in the prefix that `card objects delete failed` logs cannot be read back, and nothing
     retries that delete. For now the reconciliation query in `docs/operations/backup-restore.md`

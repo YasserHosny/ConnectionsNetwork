@@ -9,6 +9,7 @@ import logging
 from datetime import UTC, date, datetime
 from typing import Annotated
 from uuid import UUID
+from zoneinfo import ZoneInfo
 
 import psycopg
 from fastapi import APIRouter, Depends, File, Form, Request, UploadFile
@@ -239,8 +240,13 @@ def _cards_unavailable() -> AssistantError:
     return AssistantError(503, "cards_unavailable", "Card storage is unavailable.")
 
 
-def _today() -> date:
-    return datetime.now(UTC).date()
+# The admins are in Egypt: the date on a card's notes block is theirs, not UTC's (which is the day
+# before between midnight and 02:00/03:00 Cairo time).
+_ADMIN_TZ = ZoneInfo("Africa/Cairo")
+
+
+def _today(now: datetime | None = None) -> date:
+    return (now or datetime.now(UTC)).astimezone(_ADMIN_TZ).date()
 
 
 def _card_request(payload: str) -> CardDraftRequest:

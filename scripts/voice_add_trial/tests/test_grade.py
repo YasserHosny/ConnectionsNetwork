@@ -415,6 +415,10 @@ def test_repeated_available_for_values_count_once() -> None:
         ("Can you disclose his number?", {"phone"}),
         ("قوية ولا عادية ولا ضعيفة ولا عابرة؟", {"strength"}),
         ("Strong, normal, weak or just met?", {"strength"}),
+        # "just met" counts as a whole phrase only.
+        ("Is it strong, normal, weak or just met?", {"strength"}),
+        ("Just met, or closer than that?", {"strength"}),
+        ("Does she work with just metal?", {"profession"}),
     ],
 )
 def test_asks_finds_the_tier_names_a_reply_asks_for(reply: str, asked: set[str]) -> None:
@@ -437,6 +441,24 @@ def test_case_14_strength_or_ask_needs_a_real_strength_question(
     start, declined, _ = start_state(committed, case)
     g = grade_turn(case, start, draft(reply=reply), V, start_declined=declined)
     assert ("strength" not in g.wrong) is correct
+
+
+@pytest.mark.parametrize(
+    ("reply", "correct"),
+    [
+        ("قد إيه قريب منك؟", False),  # asks the strength again: the admin already said it
+        ("How close are you?", False),
+        ("سجلت حسن. ضيفه على شبكتك؟", True),
+        ("Noted, Hassan is added.", True),
+    ],
+)
+def test_case_21_must_not_ask_the_strength_again(
+    committed: TrialCases, reply: str, correct: bool
+) -> None:
+    case = by_id(committed, "21")
+    start, declined, _ = start_state(committed, case)
+    g = grade_turn(case, start, draft(reply=reply), V, start_declined=declined)
+    assert g.reply_ok is correct
 
 
 def test_reply_quotes_what_it_guessed() -> None:

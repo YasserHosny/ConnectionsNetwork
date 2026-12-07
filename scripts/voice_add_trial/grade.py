@@ -63,7 +63,8 @@ assert set(ContactKind) == {ContactKind.phone, ContactKind.whatsapp, ContactKind
 # only inside a question: a sentence ending in "؟" or "?" (sentences end at . ! ؟ ? or a newline),
 # so a confirmation ("سجلت إن علاقتكم قوية.") is not an ask. Matched as substrings of the
 # normalised question, padded with a space at each end, so a keyword with a leading space (" work")
-# only matches at the start of a word ("network" does not ask for a job).
+# only matches at the start of a word ("network" does not ask for a job), and a trailing space
+# (" just met ") only at the end of one; punctuation counts as a space ("just met?").
 # A word that asks for nothing by itself stays out: "تعرف" ("do you know": "تعرف رقمه؟" asks for
 # the phone) and "contact" (a way to reach them, or how they met).
 _RAW_ASK_KEYWORDS: dict[str, tuple[str, ...]] = {
@@ -80,7 +81,7 @@ _RAW_ASK_KEYWORDS: dict[str, tuple[str, ...]] = {
         "relationship",
         "strong",
         "weak",
-        "just met",
+        " just met ",  # the whole phrase, not "just metal"
         " close",  # not "disclose"
         "how well",
     ),
@@ -128,8 +129,12 @@ assert set(_RAW_ASK_KEYWORDS) == set(ASKABLE), "every askable tier name needs ke
 
 
 def _keyword(word: str) -> str:
-    """A keyword normalised like the reply, keeping a leading space (a start-of-word marker)."""
-    return (" " if word.startswith(" ") else "") + normalize(word)
+    """A keyword normalised like the reply, keeping a leading and a trailing space (word edges)."""
+    return (
+        (" " if word.startswith(" ") else "")
+        + normalize(word)
+        + (" " if word.endswith(" ") else "")
+    )
 
 
 # Normalised once; the keyword lists above stay readable.
@@ -221,12 +226,14 @@ def cer(reference: str, hypothesis: str) -> float:
 
 
 _QUESTION = re.compile(r"[^.!؟?\n]*[؟?]")
+_PUNCTUATION = re.compile(r"[^\w\s]")
+_SPACES = re.compile(r" +")
 
 
 def asks(reply: str, name: str) -> bool:
     """Whether a question in the reply asks for the tier `name`, by `ASK_KEYWORDS`."""
     for question in _QUESTION.findall(reply):
-        text = f" {normalize(question)} "
+        text = f" {_SPACES.sub(' ', _PUNCTUATION.sub(' ', normalize(question))).strip()} "
         if any(keyword in text for keyword in ASK_KEYWORDS[name]):
             return True
     return False

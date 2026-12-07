@@ -578,3 +578,5 @@ cases:
       contacts: empty
     declined: []
     reply_asks: []
+    # The admin already said how close they are ("not sure they remember me"): never ask it again.
+    reply_not_asks: [strength]

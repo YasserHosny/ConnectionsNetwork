@@ -212,8 +212,13 @@ def _undo_moves(
 
     `uncertain` is the side whose move failed: Storage may have moved it before the failure
     (a timeout), so it is moved back too, and a missing object there just means it never moved.
-    Discarding deletes both folders, then the row; a delete that fails leaves the row claimed,
-    and the 24-hour sweep deletes both folders later.
+
+    A step-3 COMMIT whose answer was lost may land while this runs (its row lock holds the
+    release until it does). So whenever the claim cannot be released, the card is looked up
+    first: a card saved from the upload gets its photos back (`_give_back`), and nothing is
+    deleted. Without a card, a claim that is gone (swept) has the photos just put in pending
+    deleted, and a failed undo discards the upload: both folders, then the row; a delete that
+    fails leaves the row claimed, and the 24-hour sweep deletes both folders later.
     """
     pending = pending_prefix(admin.network_id, upload.id)
     try:
@@ -226,19 +231,46 @@ def _undo_moves(
         for side in moved:
             storage.move(f"{prefix}/{side}.jpg", pending_key(admin.network_id, upload.id, side))
         with db.user_tx(admin.claims) as conn:
-            released = release_upload(conn, upload.id, prefix)
+            if release_upload(conn, upload.id, prefix):
+                return
+            # Read after the release: it waited for any COMMIT still holding the row.
+            saved_prefix = _saved_card_prefix(conn, upload.id)
     except (StorageError, psycopg.Error) as exc:
         logger.warning(
             "card attach undo failed: %s",
             type(exc).__name__,
             extra={"card_upload_id": str(upload.id)},
         )
-    else:
-        if not released:
-            # The claim is gone (swept): nothing would ever find these objects again.
-            logger.warning("card attach claim lost", extra={"card_upload_id": str(upload.id)})
-            _delete_quietly(storage, pending, card_upload_id=upload.id)
+        _discard_claimed(admin, storage, upload, prefix)
         return
+    if saved_prefix is not None:
+        _give_back(admin, storage, upload, saved_prefix)
+        return
+    # The claim is gone (swept) and no card was saved: nothing would find these objects again.
+    logger.warning("card attach claim lost", extra={"card_upload_id": str(upload.id)})
+    _delete_quietly(storage, pending, card_upload_id=upload.id)
+
+
+def _discard_claimed(
+    admin: AdminContext, storage: CardStorage, upload: PendingUpload, prefix: str
+) -> None:
+    """Delete both folders, then the row, unless a card was saved from the upload after all (its
+    photos are then given back), or that cannot be told (nothing is deleted; the sweep has the
+    claimed row)."""
+    try:
+        with db.user_tx(admin.claims) as conn:
+            saved_prefix = _saved_card_prefix(conn, upload.id)
+    except psycopg.Error as exc:
+        logger.warning(
+            "card attach check failed: %s",
+            type(exc).__name__,
+            extra={"card_upload_id": str(upload.id)},
+        )
+        return
+    if saved_prefix is not None:
+        _give_back(admin, storage, upload, saved_prefix)
+        return
+    pending = pending_prefix(admin.network_id, upload.id)
     deleted = [
         _delete_quietly(storage, folder, card_upload_id=upload.id) for folder in (prefix, pending)
     ]
@@ -253,6 +285,36 @@ def _undo_moves(
             type(exc).__name__,
             extra={"card_upload_id": str(upload.id)},
         )
+
+
+def _saved_card_prefix(conn: Conn, upload_id: UUID) -> str | None:
+    """The folder of the card saved from the upload, if one was (whichever person it is on now)."""
+    row = conn.execute(
+        "select upload_prefix from public.person_card where card_upload_id = %s", (upload_id,)
+    ).fetchone()
+    return None if row is None else str(row[0])
+
+
+def _give_back(
+    admin: AdminContext, storage: CardStorage, upload: PendingUpload, card_folder: str
+) -> None:
+    """A card was saved from the upload after all: move every photo the undo put in pending back
+    to the card's folder (a side already there is skipped). Never deletes. When Storage fails the
+    rest stay in pending, logged at error level for the runbook's reconciliation."""
+    try:
+        for side in upload.sides:
+            storage.move(
+                pending_key(admin.network_id, upload.id, side),
+                f"{card_folder}/{side}.jpg",
+                missing_ok=True,
+            )
+    except StorageError as exc:
+        logger.error(
+            "card attach give-back failed",
+            extra={"card_upload_id": str(upload.id), "operation": exc.operation},
+        )
+        return
+    logger.warning("card attach undo met a saved card", extra={"card_upload_id": str(upload.id)})
 
 
 # -- list and serve -----------------------------------------------------------------------------

@@ -553,6 +553,157 @@ def test_a_commit_error_that_cannot_be_checked_undoes_nothing(
     assert not any("/pending/" in k for k in storage.objects)
 
 
+# A COMMIT whose answer was lost may still land while the Save undoes its moves: the undo must
+# then find the card and give its photos back, never delete them.
+
+SIDES = ("front", "back", "thumb")
+
+
+def land_the_commit(
+    conn: psycopg.Connection[Any], network: NetworkFixture, person: UUID, upload_id: UUID
+) -> str:
+    """What a step-3 commit that went through does: the card row in, the upload row out."""
+    _, prefix = claim(conn, upload_id)
+    conn.execute(
+        "insert into person_card (network_id, person_id, upload_prefix, has_back,"
+        " created_by_person_id, card_upload_id) values (%s, %s, %s, true, %s, %s)",
+        (network.network_id, person, prefix, network.admin_person_id, upload_id),
+    )
+    conn.execute("delete from card_upload where id = %s", (upload_id,))
+    return str(prefix)
+
+
+def failing_step_3(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Step 3 fails without committing, so the saved-check finds no card and the undo runs."""
+
+    def finish(tx: psycopg.Connection[Any], upload: UUID, prefix: str) -> bool:
+        raise psycopg.OperationalError("server closed the connection unexpectedly")
+
+    monkeypatch.setattr(card_service, "finish_upload", finish)
+
+
+def in_card_folder(storage: FakeStorage, prefix: str) -> set[str]:
+    return {k for k in storage.objects if k.startswith(prefix + "/")}
+
+
+def test_an_undo_that_meets_a_saved_card_gives_its_photos_back(
+    conn: psycopg.Connection[Any],
+    network: NetworkFixture,
+    person: UUID,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    storage = FakeStorage()
+    upload_id = pending_upload(conn, network, storage)
+    failing_step_3(monkeypatch)
+    real_release = card_service.release_upload
+    landed: dict[str, str] = {}
+
+    def release(tx: psycopg.Connection[Any], upload: UUID, prefix: str) -> bool:
+        landed["prefix"] = land_the_commit(conn, network, person, upload)
+        return real_release(tx, upload, prefix)
+
+    monkeypatch.setattr(card_service, "release_upload", release)
+    client = client_for(network.admin_claims, storage)
+
+    with pytest.raises(psycopg.OperationalError):
+        attach(client, person, upload_id)
+
+    prefix = landed["prefix"]
+    assert storage.deleted == []
+    assert in_card_folder(storage, prefix) == {f"{prefix}/{side}.jpg" for side in SIDES}
+    assert not any("/pending/" in k for k in storage.objects)
+
+
+def test_an_undo_whose_claim_was_swept_deletes_the_photos_it_put_back(
+    conn: psycopg.Connection[Any],
+    network: NetworkFixture,
+    person: UUID,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    storage = FakeStorage()
+    upload_id = pending_upload(conn, network, storage)
+    failing_step_3(monkeypatch)
+    real_release = card_service.release_upload
+
+    def release(tx: psycopg.Connection[Any], upload: UUID, prefix: str) -> bool:
+        conn.execute("delete from card_upload where id = %s", (upload,))  # the sweep
+        return real_release(tx, upload, prefix)
+
+    monkeypatch.setattr(card_service, "release_upload", release)
+    client = client_for(network.admin_claims, storage)
+
+    with pytest.raises(psycopg.OperationalError):
+        attach(client, person, upload_id)
+
+    assert storage.deleted == [f"{network.network_id}/pending/{upload_id}"]
+    assert storage.objects == {}
+    assert cards(conn, person) == []
+
+
+def test_a_discard_that_meets_a_saved_card_deletes_nothing(
+    conn: psycopg.Connection[Any],
+    network: NetworkFixture,
+    person: UUID,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The release fails after the lost COMMIT went through: the discard finds the card."""
+    storage = FakeStorage()
+    upload_id = pending_upload(conn, network, storage)
+    failing_step_3(monkeypatch)
+    landed: dict[str, str] = {}
+
+    def release(tx: psycopg.Connection[Any], upload: UUID, prefix: str) -> bool:
+        landed["prefix"] = land_the_commit(conn, network, person, upload)
+        raise psycopg.OperationalError("server closed the connection unexpectedly")
+
+    monkeypatch.setattr(card_service, "release_upload", release)
+    client = client_for(network.admin_claims, storage)
+
+    with pytest.raises(psycopg.OperationalError):
+        attach(client, person, upload_id)
+
+    prefix = landed["prefix"]
+    assert storage.deleted == []
+    assert in_card_folder(storage, prefix) == {f"{prefix}/{side}.jpg" for side in SIDES}
+    assert not any("/pending/" in k for k in storage.objects)
+
+
+def test_a_discard_that_cannot_check_for_a_card_deletes_nothing(
+    conn: psycopg.Connection[Any],
+    network: NetworkFixture,
+    person: UUID,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    storage = FakeStorage()
+    upload_id = pending_upload(conn, network, storage)
+    failing_step_3(monkeypatch)
+    down = {"now": False}
+    real_user_tx = db.user_tx
+
+    def release(tx: psycopg.Connection[Any], upload: UUID, prefix: str) -> bool:
+        down["now"] = True
+        raise psycopg.OperationalError("server closed the connection unexpectedly")
+
+    @contextmanager
+    def user_tx(claims: dict[str, str]) -> Iterator[psycopg.Connection[Any]]:
+        if down["now"]:
+            raise psycopg.OperationalError("connection refused")
+        with real_user_tx(claims) as tx:
+            yield tx
+
+    monkeypatch.setattr(card_service, "release_upload", release)
+    monkeypatch.setattr(db, "user_tx", user_tx)
+    client = client_for(network.admin_claims, storage)
+
+    with pytest.raises(psycopg.OperationalError):
+        attach(client, person, upload_id)
+
+    # The claimed row stays, so the sweep deletes both folders once it expires.
+    assert storage.deleted == []
+    assert claim(conn, upload_id)[0]
+    assert len(storage.objects) == len(SIDES)
+
+
 def test_a_release_only_undoes_the_claim_for_its_own_card_folder(
     conn: psycopg.Connection[Any], network: NetworkFixture, person: UUID
 ) -> None:

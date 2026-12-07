@@ -10,6 +10,7 @@ from connections_api import db
 from connections_api.config import Settings, get_settings
 from connections_api.errors import register_exception_handlers
 from connections_api.modules.assistant.router import router as assistant_router
+from connections_api.modules.cards.router import router as cards_router
 from connections_api.modules.duplicates.router import router as duplicates_router
 from connections_api.modules.export.router import router as export_router
 from connections_api.modules.links.router import router as links_router
@@ -17,6 +18,8 @@ from connections_api.modules.people.router import router as people_router
 from connections_api.modules.review.router import router as review_router
 from connections_api.modules.search.router import router as search_router
 from connections_api.shared.body_limit import (
+    CARD_DRAFT_BODY_LIMIT,
+    CARD_DRAFT_PATH,
     TRANSCRIBE_BODY_LIMIT,
     TRANSCRIBE_PATH,
     BodySizeLimit,
@@ -71,7 +74,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app = FastAPI(title="Connections Network API")
     # Innermost (added first): the trace id, no-store and CORS middleware wrap its 413.
-    app.add_middleware(BodySizeLimit, limits={TRANSCRIBE_PATH: TRANSCRIBE_BODY_LIMIT})
+    app.add_middleware(
+        BodySizeLimit,
+        limits={
+            TRANSCRIBE_PATH: TRANSCRIBE_BODY_LIMIT,
+            CARD_DRAFT_PATH: CARD_DRAFT_BODY_LIMIT,
+        },
+    )
     app.add_middleware(TraceIdMiddleware)
     app.add_middleware(NoStoreMiddleware)
     app.add_middleware(
@@ -93,6 +102,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(review_router, prefix=API_PREFIX)
     app.include_router(export_router, prefix=API_PREFIX)
     app.include_router(assistant_router, prefix=API_PREFIX)
+    app.include_router(cards_router, prefix=API_PREFIX)
     return app
 
 

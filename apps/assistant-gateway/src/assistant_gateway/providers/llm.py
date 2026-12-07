@@ -21,7 +21,7 @@ class LlmProvider(Protocol):
         model: str,
         system: str,
         context: str | None,
-        messages: list[dict[str, str]],
+        messages: list[dict[str, Any]],
         output_schema: dict[str, Any] | None,
         max_output_tokens: int,
         effort: str | None,

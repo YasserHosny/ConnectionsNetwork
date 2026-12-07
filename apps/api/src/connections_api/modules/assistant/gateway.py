@@ -27,6 +27,8 @@ from connections_api.modules.assistant.schemas import (
 
 logger = logging.getLogger(__name__)
 
+# The voice-add use case: status and speech always use it; complete() takes another by name
+# (person_scan for a card).
 USE_CASE = "person_add"
 TIMEOUT_SECONDS = 45.0
 
@@ -56,6 +58,8 @@ _KNOWN_ERRORS: dict[tuple[int, str], tuple[int, str, str]] = {
     (413, "audio_too_large"): (413, "audio_too_large", "The recording is too large."),
     (413, "audio_too_long"): (413, "audio_too_long", "The recording is too long."),
     (415, "unsupported_audio"): (415, "unsupported_audio", "That audio format is not supported."),
+    # A card photo the gateway cannot read (the API checks only that it is a JPEG at all).
+    (415, "unsupported_image"): (415, "unsupported_image", "That image format is not supported."),
     (502, "provider_bad_output"): _FAILED,
     (502, "provider_truncated"): _FAILED,
     (502, "provider_refused"): _FAILED,
@@ -136,12 +140,14 @@ class GatewayClient:
         end_user_id: str,
         system: str,
         context: str | None,
-        messages: list[dict[str, str]],
+        messages: list[dict[str, Any]],
         output_schema: dict[str, Any],
+        use_case: str = USE_CASE,
     ) -> GatewayResult:
-        # No model or effort: the gateway's use case config decides both.
+        # No model or effort: the gateway's use case config decides both. A message's content
+        # is a string, or (the last user message only) a list of text and image blocks.
         payload: dict[str, Any] = {
-            "use_case": USE_CASE,
+            "use_case": use_case,
             "end_user_id": end_user_id,
             "system": system,
             "messages": messages,

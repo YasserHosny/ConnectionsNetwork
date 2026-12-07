@@ -8,7 +8,13 @@ import { AuthService } from '../../../core/auth.service';
 import { fakeAuthService, fakeSession } from '../../../testing/test-helpers';
 import { emptyPersonFormValue } from '../person-form.model';
 import { AssistantService } from './assistant.service';
-import { toAssistantForm, type PersonDraftRequest, type PersonDraftResponse } from './assistant.model';
+import {
+  toAssistantForm,
+  type CardDraftRequest,
+  type CardDraftResponse,
+  type PersonDraftRequest,
+  type PersonDraftResponse,
+} from './assistant.model';
 
 const budget = { used_usd: 0.1, cap_usd: 5, warning: false };
 
@@ -82,6 +88,52 @@ describe('AssistantService', () => {
     req.flush({ text: 'hello', budget });
 
     expect(result).toEqual({ text: 'hello', budget });
+  });
+
+  describe('scanCard', () => {
+    const request: CardDraftRequest = {
+      form: toAssistantForm(emptyPersonFormValue()),
+      history: [],
+      declined: [],
+      mode: 'add',
+    };
+    const response: CardDraftResponse = {
+      changes: { nameLatin: 'Ahmed' },
+      reply: 'Read it.',
+      declined: [],
+      new_skills: [],
+      budget,
+      card_upload_id: 'u1',
+    };
+
+    it('posts front, thumb and the payload as multipart to /assistant/card-draft', () => {
+      const front = new Blob(['front'], { type: 'image/jpeg' });
+      const thumb = new Blob(['t'], { type: 'image/jpeg' });
+      let result: unknown;
+      service.scanCard(request, front, null, thumb).subscribe((r) => (result = r));
+
+      const req = http.expectOne('/api/v1/assistant/card-draft');
+      expect(req.request.method).toBe('POST');
+      const body = req.request.body as FormData;
+      expect(body instanceof FormData).toBeTrue();
+      expect((body.get('front') as File).size).toBe(5);
+      expect((body.get('front') as File).type).toBe('image/jpeg');
+      expect((body.get('thumb') as File).size).toBe(1);
+      expect(body.has('back')).toBeFalse();
+      expect(JSON.parse(body.get('payload') as string)).toEqual(request);
+      req.flush(response);
+
+      expect(result).toEqual(response);
+    });
+
+    it('adds the back when there is one', () => {
+      const jpeg = (s: string) => new Blob([s], { type: 'image/jpeg' });
+      service.scanCard(request, jpeg('f'), jpeg('back'), jpeg('t')).subscribe();
+
+      const req = http.expectOne('/api/v1/assistant/card-draft');
+      expect(((req.request.body as FormData).get('back') as File).size).toBe(4);
+      req.flush(response);
+    });
   });
 
   it('turns an error envelope into an ApiError with its code', () => {

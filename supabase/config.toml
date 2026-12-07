@@ -47,9 +47,10 @@ api_url = "http://127.0.0.1"
 enabled = true
 port = 54324
 
-# Photos are not used by the v0.1 UI.
+# Business-card images: the private `person-cards` bucket (migration 20261207000003). Only the
+# API reaches it, with the service-role key; no browser is given a key or a signed URL.
 [storage]
-enabled = false
+enabled = true
 
 [auth]
 enabled = true

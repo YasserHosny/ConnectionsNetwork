@@ -119,6 +119,10 @@ class UseCaseConfig(_Model):
     cap_usd: Money | None = None
     speech: SpeechConfig = SpeechConfig(mode="browser")
     max_audio_seconds: int = Field(default=60, ge=1, le=600)
+    # Images per request, all in the last user message. 0 refuses images.
+    max_images: int = Field(default=0, ge=0, le=4)
+    # Per image, after base64 decoding. The provider's own limit is 5 MB.
+    max_image_bytes: int = Field(default=1_500_000, ge=1, le=5_000_000)
 
 
 class _RawApp(_Model):

@@ -4,7 +4,8 @@ Run from the repo root, with the trial app's key in the environment (never as an
 
     AG_TRIAL_KEY=... uv run --project apps/api python -m scripts.voice_add_trial.run \\
         [--bundle PATH] [--matrix haiku,sonnet-low,sonnet-medium,opus-low] \\
-        [--speech openai,...] [--speech-price USD_PER_MINUTE] [--gateway URL] [--out DIR] [--yes]
+        [--speech openai,...] [--speech-price USD_PER_MINUTE] [--gateway URL] [--out DIR] [--yes] \\
+        [--cards PATH [--cards-only]]
 
 Without `--yes` it sends nothing: it prints the planned calls and their worst-case cost, then
 exits 0. With `--yes`, in order:
@@ -13,6 +14,10 @@ exits 0. With `--yes`, in order:
    sends the bundle's transcript, when the bundle has one (otherwise the case is listed under
    `missing_transcripts`). Each turn starts from `start_state`; earlier turns in the history are
    the cases' written sentences.
+3. cards (only with `--cards cards.yaml`, see README "Card trial"): each case with photos is one
+   `card` job per setting: the card prompt, the photos (read from the cards folder) and the mode.
+   `--cards-only` skips the voice cases above. Photos are sent to the gateway and then to the
+   provider, and never stored in results.json (only a hash of them).
 Settings run cheapest first. `results.json` is rewritten (atomically, through a temporary file of
 its own) after every call, so a crash loses nothing; a `--yes` run refuses to replace an existing
 one without `--overwrite`. A `--yes` run owns its `--out` directory: it creates `.run.lock` there
@@ -57,13 +62,19 @@ import tempfile
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from decimal import ROUND_CEILING, Decimal
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
 import httpx
+from connections_api.modules.assistant.card_prompt import (
+    CARD_SYSTEM_PROMPT,
+    CardImage,
+    CardMode,
+    build_card_message,
+)
 from connections_api.modules.assistant.contract import Draft, parse_draft
 from connections_api.modules.assistant.fields import FormState
 from connections_api.modules.assistant.prompt import (
@@ -75,7 +86,14 @@ from connections_api.modules.assistant.prompt import (
 
 from scripts.voice_add_trial import report
 from scripts.voice_add_trial.bundle import BundleAudio, BundleError, BundleItem, load_bundle
-from scripts.voice_add_trial.cases import CASES_PATH, TrialCases, TurnCase, load_cases, start_state
+from scripts.voice_add_trial.cases import (
+    CASES_PATH,
+    CasesError,
+    TrialCases,
+    TurnCase,
+    load_cases,
+    start_state,
+)
 from scripts.voice_add_trial.gateway import (
     UNAUTHENTICATED,
     UNREACHABLE,
@@ -84,6 +102,7 @@ from scripts.voice_add_trial.gateway import (
     GatewayClient,
 )
 from scripts.voice_add_trial.grade import TurnGrade, cer, grade_turn
+from scripts.voice_add_trial.images import JPEG_MEDIA_TYPE, image_tokens, jpeg_size
 
 KEY_ENV = "AG_TRIAL_KEY"
 # Gateway codes for a call the model answered unusably. The gateway settles these with real cost.
@@ -96,7 +115,7 @@ DEFAULT_GATEWAY = "http://127.0.0.1:8100"
 OUT_DIR = Path(__file__).with_name("out")
 TIMEZONE = ZoneInfo("Africa/Cairo")  # the trial app's timezone: its months are Cairo months
 
-WRITTEN, BROWSER = "written", "browser"
+WRITTEN, BROWSER, CARD = "written", "browser", "card"
 
 # Matrix name -> (model, effort). Haiku 4.5 has no effort setting, so none is sent for it.
 MATRIX: dict[str, tuple[str, str | None]] = {
@@ -145,21 +164,28 @@ _CENT = Decimal("0.01")
 PROMPT_SHA256 = hashlib.sha256(
     (SYSTEM_PROMPT + json.dumps(OUTPUT_SCHEMA, sort_keys=True)).encode("utf-8")
 ).hexdigest()
+CARD_PROMPT_SHA256 = hashlib.sha256(
+    (CARD_SYSTEM_PROMPT + json.dumps(OUTPUT_SCHEMA, sort_keys=True)).encode("utf-8")
+).hexdigest()
 
 
-def call_worst_case(price: Price, input_bytes: int) -> Decimal:
-    """The most one call can cost: (bytes + 4096) at the dearest input rate + the output cap."""
+def call_worst_case(price: Price, input_bytes: int, image_tokens: int = 0) -> Decimal:
+    """The most one call can cost: (bytes + 4096 + photo tokens) at the dearest input rate + the
+    output cap."""
     dearest = max(price.input, price.cache_write, price.cache_read)
-    tokens_in = Decimal(input_bytes + EXTRA_INPUT_TOKENS)
+    tokens_in = Decimal(input_bytes + EXTRA_INPUT_TOKENS + image_tokens)
     return (tokens_in * dearest + Decimal(MAX_OUTPUT_TOKENS) * price.output) / _MILLION
 
 
-def call_expected(price: Price, system_bytes: int, rest_bytes: int, *, first: bool) -> Decimal:
-    """A rough cost of one call: the system prompt at the cache rate, the rest at the input rate."""
+def call_expected(
+    price: Price, system_bytes: int, rest_bytes: int, *, first: bool, image_tokens: int = 0
+) -> Decimal:
+    """A rough cost of one call: the system prompt at the cache rate, the rest (and the photos)
+    at the input rate."""
     cache = price.cache_write if first else price.cache_read
     return (
         Decimal(system_bytes) * cache
-        + Decimal(rest_bytes) * price.input
+        + Decimal(rest_bytes + image_tokens) * price.input
         + Decimal(EXPECTED_OUTPUT_TOKENS) * price.output
     ) / _MILLION
 
@@ -179,6 +205,22 @@ def input_sha256(context: str, messages: Sequence[Mapping[str, str]], source: st
     return hashlib.sha256(
         json.dumps(doc, ensure_ascii=False, sort_keys=True).encode("utf-8")
     ).hexdigest()
+
+
+def card_input_sha256(context: str, images: Sequence[CardImage], mode: str) -> str:
+    """The same for a card turn: the context, a hash of each photo and the mode. The message's
+    date is left out, so regrade.py can rebuild the hash on another day."""
+    doc = {
+        "context": context,
+        "images": [hashlib.sha256(image.data).hexdigest() for image in images],
+        "mode": mode,
+    }
+    return hashlib.sha256(json.dumps(doc, sort_keys=True).encode("utf-8")).hexdigest()
+
+
+def card_images(case: TurnCase) -> tuple[CardImage, ...]:
+    """The photos of a card case, read from disk (front first)."""
+    return tuple(CardImage(JPEG_MEDIA_TYPE, path.read_bytes()) for path in case.images)
 
 
 def cases_with_items(cases: TrialCases) -> list[str]:
@@ -212,18 +254,37 @@ class Job:
     start: FormState
     declined: list[str]
     context: str
-    messages: list[dict[str, str]]
+    messages: list[dict[str, Any]]
+    system: str = SYSTEM_PROMPT
+    card: tuple[CardImage, ...] = ()  # a card job's photos (the messages carry them as base64)
 
     def input_bytes(self) -> int:
-        return len(SYSTEM_PROMPT.encode("utf-8")) + self.uncached_bytes()
+        return len(self.system.encode("utf-8")) + self.uncached_bytes()
 
     def uncached_bytes(self) -> int:
-        """Everything sent but the (cached) system prompt."""
-        parts = [self.context, *(m["content"] for m in self.messages), json.dumps(OUTPUT_SCHEMA)]
+        """Everything sent but the (cached) system prompt and the photos (`image_tokens`)."""
+        parts = [self.context, json.dumps(OUTPUT_SCHEMA)]
+        for m in self.messages:
+            content = m["content"]
+            if isinstance(content, str):
+                parts.append(content)
+            else:
+                parts += [block["text"] for block in content if block["type"] == "text"]
         return sum(len(p.encode("utf-8")) for p in parts)
 
+    @property
+    def image_tokens(self) -> int:
+        """What the provider will count for the photos (the gateway's own estimate)."""
+        return sum(image_tokens(*jpeg_size(image.data)) for image in self.card)
+
     def input_sha256(self) -> str:
+        if self.source == CARD:
+            return card_input_sha256(self.context, self.card, self.mode)
         return input_sha256(self.context, self.messages, self.source)
+
+    @property
+    def mode(self) -> CardMode:
+        return self.case.mode
 
 
 def _matrix(value: str) -> list[Setting]:
@@ -272,6 +333,18 @@ def _parser() -> argparse.ArgumentParser:
         f"{SPEECH_PLACEHOLDER_PER_MINUTE}); the gateway bills at pricing.speech in its config, so "
         "set both to the same value",
     )
+    p.add_argument(
+        "--cards",
+        type=Path,
+        metavar="PATH",
+        help="the card trial's cases file (cards/cards.yaml, see README): each case with photos "
+        "becomes one card call per setting",
+    )
+    p.add_argument(
+        "--cards-only",
+        action="store_true",
+        help="with --cards: run only the card cases, not the voice cases",
+    )
     p.add_argument("--gateway", default=DEFAULT_GATEWAY, help=f"default {DEFAULT_GATEWAY}")
     p.add_argument("--out", type=Path, default=OUT_DIR, help="where results.json and report.md go")
     p.add_argument("--yes", action="store_true", help="really make the calls (they cost money)")
@@ -279,11 +352,32 @@ def _parser() -> argparse.ArgumentParser:
     return p
 
 
+def _card_turns(card_cases: TrialCases | None, today: date) -> list[tuple[Any, ...]]:
+    """What each card case sends (`_plan`'s per_case entries): one turn, no history."""
+    turns = []
+    for case in card_cases.cases if card_cases is not None else []:
+        if not case.is_card:
+            continue  # a case without photos is only a saved person an update starts from
+        start, declined, _ = start_state(card_cases, case)
+        context = build_context(card_cases.vocabulary, start, declined)
+        photos = card_images(case)
+        message = build_card_message(list(photos), case.mode, today)
+        turns.append((case, CARD, start, declined, context, [message], CARD_SYSTEM_PROMPT, photos))
+    return turns
+
+
 def _plan(
-    cases: TrialCases, bundle: Mapping[str, BundleItem], matrix: Sequence[Setting]
+    cases: TrialCases,
+    bundle: Mapping[str, BundleItem],
+    matrix: Sequence[Setting],
+    card_cases: TrialCases | None = None,
+    today: date | None = None,
 ) -> list[Job]:
-    """Every setting x case x source, setting by setting, so a stopped run has whole settings."""
-    per_case = []
+    """Every setting x case x source, setting by setting, so a stopped run has whole settings.
+
+    Card cases (`card_cases`) come after the voice cases of each setting, one `card` job each.
+    """
+    per_case: list[tuple[Any, ...]] = []
     for case in cases.cases:
         start, declined, history = start_state(cases, case)
         context = build_context(cases.vocabulary, start, declined)
@@ -292,18 +386,23 @@ def _plan(
         if item is not None and item.transcript is not None:
             texts.append((BROWSER, item.transcript))
         for source, text in texts:
-            per_case.append((case, source, start, declined, context, build_messages(history, text)))
+            messages = build_messages(history, text)
+            per_case.append((case, source, start, declined, context, messages, SYSTEM_PROMPT, ()))
+    per_case += _card_turns(card_cases, today or datetime.now(TIMEZONE).date())
     return [
-        Job(setting, case, source, start, declined, context, messages)
+        Job(setting, case, source, start, declined, context, messages, system, photos)
         for setting in matrix
-        for case, source, start, declined, context, messages in per_case
+        for case, source, start, declined, context, messages, system, photos in per_case
     ]
 
 
 def _print_plan(
     jobs: Sequence[Job], audios: int, providers: Sequence[str], speech_price: Decimal | None
 ) -> None:
-    llm = sum((call_worst_case(PRICES[j.setting.model], j.input_bytes()) for j in jobs), Decimal(0))
+    llm = sum(
+        (call_worst_case(PRICES[j.setting.model], j.input_bytes(), j.image_tokens) for j in jobs),
+        Decimal(0),
+    )
     speech_calls = audios * len(providers)
     per_minute = SPEECH_PLACEHOLDER_PER_MINUTE if speech_price is None else speech_price
     priced = (
@@ -313,15 +412,18 @@ def _print_plan(
     )
     speech = speech_calls * Decimal(MAX_AUDIO_SECONDS) / 60 * per_minute
     settings = len({j.setting for j in jobs})
-    system_bytes = len(SYSTEM_PROMPT.encode("utf-8"))
-    seen: set[Setting] = set()
+    seen: set[tuple[Setting, str]] = set()  # a setting writes each system prompt to its cache once
     expected = Decimal(0)
     for j in jobs:
         price = PRICES[j.setting.model]
         expected += call_expected(
-            price, system_bytes, j.uncached_bytes(), first=j.setting not in seen
+            price,
+            len(j.system.encode("utf-8")),
+            j.uncached_bytes(),
+            first=(j.setting, j.system) not in seen,
+            image_tokens=j.image_tokens,
         )
-        seen.add(j.setting)
+        seen.add((j.setting, j.system))
     print(
         f"Planned: {len(jobs)} extraction calls ({settings} settings), "
         f"{speech_calls} speech calls ({audios} recordings x {len(providers)} providers)."
@@ -442,7 +544,7 @@ def _grade(job: Job, draft: Draft, cases: TrialCases) -> TurnGrade:
         draft,
         cases.vocabulary,
         start_declined=job.declined,
-        quotes=job.source == WRITTEN,
+        quotes=job.source in (WRITTEN, CARD),
     )
 
 
@@ -504,18 +606,33 @@ def main(
     environ: Mapping[str, str] | None = None,
     cases_path: Path = CASES_PATH,
 ) -> int:
-    args = _parser().parse_args(argv)
+    parser = _parser()
+    args = parser.parse_args(argv)
+    if args.cards_only and args.cards is None:
+        parser.error("--cards-only needs --cards PATH")
     env = os.environ if environ is None else environ
     cases = load_cases(cases_path)
+    card_cases: TrialCases | None = None
+    if args.cards is not None:
+        try:
+            card_cases = load_cases(args.cards)
+        except (OSError, CasesError) as e:
+            print(f"Bad cards file: {e}", file=sys.stderr)
+            return 2
+        if not any(c.is_card for c in card_cases.cases):
+            print(f"Bad cards file: {args.cards} has no case with images.", file=sys.stderr)
+            return 2
+        if args.cards_only:
+            cases = TrialCases(vocabulary=cases.vocabulary, cases=[])
     bundle: dict[str, BundleItem] = {}
-    if args.bundle is not None:
+    if args.bundle is not None and not args.cards_only:
         try:
             bundle = load_bundle(args.bundle, {c.id for c in cases.cases})
         except BundleError as e:
             print(f"Bad bundle: {e}", file=sys.stderr)
             return 2
 
-    jobs = _plan(cases, bundle, args.matrix)
+    jobs = _plan(cases, bundle, args.matrix, card_cases)
     audios: list[tuple[TurnCase, BundleAudio]] = [
         (c, item.audio)
         for c in cases.cases
@@ -529,7 +646,7 @@ def main(
     if lock is None:
         return 2
     try:
-        return _run(args, env, cases, bundle, jobs, audios, transport, clock, sleep)
+        return _run(args, env, cases, card_cases, bundle, jobs, audios, transport, clock, sleep)
     finally:
         lock.unlink(missing_ok=True)
 
@@ -538,6 +655,7 @@ def _run(
     args: argparse.Namespace,
     env: Mapping[str, str],
     cases: TrialCases,
+    card_cases: TrialCases | None,
     bundle: Mapping[str, BundleItem],
     jobs: Sequence[Job],
     audios: Sequence[tuple[TurnCase, BundleAudio]],
@@ -558,7 +676,14 @@ def _run(
         return 2
 
     transcripts = {c.id: item.transcript for c in cases.cases if (item := bundle.get(c.id))}
-    planned_sources = [WRITTEN, BROWSER] if any(j.source == BROWSER for j in jobs) else [WRITTEN]
+    planned_sources = []
+    if cases.cases:
+        planned_sources = (
+            [WRITTEN, BROWSER] if any(j.source == BROWSER for j in jobs) else [WRITTEN]
+        )
+    planned_card_cases = list(dict.fromkeys(j.case.id for j in jobs if j.source == CARD))
+    if planned_card_cases:
+        planned_sources.append(CARD)
     results: dict[str, Any] = {
         "started_at": datetime.now(UTC).isoformat(timespec="seconds"),
         "gateway": args.gateway,
@@ -571,6 +696,8 @@ def _run(
         "planned_browser_cases": list(
             dict.fromkeys(j.case.id for j in jobs if j.source == BROWSER)
         ),
+        "planned_card_cases": planned_card_cases,
+        "card_prompt_sha256": CARD_PROMPT_SHA256 if planned_card_cases else None,
         "case_ids": [c.id for c in cases.cases],
         "speech_providers": args.speech,
         "incomplete": False,
@@ -628,7 +755,7 @@ def _run(
                 answer = client.complete(
                     model=job.setting.model,
                     effort=job.setting.effort,
-                    system=SYSTEM_PROMPT,
+                    system=job.system,
                     context=job.context,
                     messages=job.messages,
                     schema=OUTPUT_SCHEMA,
@@ -636,7 +763,8 @@ def _run(
                 if first and _first_call_failed(args.gateway, answer.error):
                     return 2
                 first = False
-                results["extraction"].append(_extraction_row(job, answer, cases))
+                graded_with = card_cases if job.source == CARD and card_cases else cases
+                results["extraction"].append(_extraction_row(job, answer, graded_with))
                 _write(results, args.out)
                 count(answer.error)
         except BudgetExhausted:

@@ -37,6 +37,10 @@ apps:
         model: claude-haiku-4-5
         max_output_tokens: 100
         max_input_chars: 50
+      scan:
+        model: claude-haiku-4-5
+        max_output_tokens: 2000
+        max_images: 2
       dictate:
         model: claude-haiku-4-5
         max_output_tokens: 100

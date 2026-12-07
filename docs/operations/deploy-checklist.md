@@ -102,8 +102,8 @@ supabase migration up --db-url "$SESSION_URL"
 ```
 
 Never run migrations from the deploy workflow and never through the transaction pooler (it does not
-keep session state). Verify: `supabase migration list --db-url "$SESSION_URL"` shows all ten
-migrations (`20261119000001` to `20261207000001`) as applied, locally and remotely, and:
+keep session state). Verify: `supabase migration list --db-url "$SESSION_URL"` shows all twelve
+migrations (`20261119000001` to `20261207000003`) as applied, locally and remotely, and:
 
 ```sql
 select public.similarity('ahmed', 'ahmad');   -- a number, not an error
@@ -114,9 +114,17 @@ migration must have it applied and verified on the hosted database **before** th
 the merge deploys the API at once, and the deploy workflow never runs migrations. Run
 `supabase migration up --db-url "$SESSION_URL"` as above, then `supabase migration list --db-url
 "$SESSION_URL"` and check the new version shows as applied remotely, and only then merge. The
-current example is `20261207000001_just_met_strength.sql` (the fourth strength, `just_met`): if the
-API goes live first, saving a `just_met` connection fails with HTTP 500 (the
-`::connection_strength` cast in `people/service.py` meets an enum value that does not exist yet).
+current example is the card-scan release: `20261207000002_person_cards.sql` (the `card_upload` and
+`person_card` tables) and `20261207000003_person_cards_bucket.sql` (the private `person-cards`
+storage bucket) must both show as applied remotely before the merge. If the API goes live first,
+a card scan or a card save fails, because the tables and the bucket do not exist yet, and so does
+deleting any person: the delete reads `person_card` to find the person's card photos, so it answers
+HTTP 500 until the table exists. After the
+migrations, open the Supabase dashboard (Storage) and check that the `person-cards` bucket exists
+and is **private** (not public; image/jpeg only, 1.5 MB limit). The earlier example was
+`20261207000001_just_met_strength.sql` (the fourth strength, `just_met`): if the API goes live
+first, saving a `just_met` connection fails with HTTP 500 (the `::connection_strength` cast in
+`people/service.py` meets an enum value that does not exist yet).
 
 **Rollback: never to an image older than the release that added a stored value.** Once any
 `just_met` connection is saved, rolling the API back to an image older than the `just_met` release
@@ -315,6 +323,7 @@ Set these on the containers in the bunny.net app (never in the repository or in 
 | `connections-api` | `SUPABASE_JWT_AUDIENCE` | `authenticated` |
 | `connections-api` | `SUPABASE_JWT_ISSUER` | `https://<ref>.supabase.co/auth/v1` |
 | `connections-api` | `API_ENV` | `production` |
+| `connections-api` | `SUPABASE_STORAGE_KEY` | the project's **service-role** key (Project Settings, API Keys: the secret key). It is held by the API only, to read and write the private `person-cards` bucket; never on `connections-web`, never in the repository or an image. Until it is set, card scan stays off: `card-draft` and the card routes answer 503 `cards_not_configured`, and the rest of the app is unaffected |
 | `connections-api` | `API_CORS_ORIGINS` | the site's public origin, e.g. `https://connections.example.com` |
 | `connections-api` | `WEB_PUBLIC_URL` | the same public origin (contributor links are built from it) |
 | `connections-web` | `SUPABASE_URL` | `https://<ref>.supabase.co`: a bare origin, no path and no trailing slash |
@@ -326,10 +335,11 @@ Do not set `SUPABASE_JWT_SECRET` (hosted tokens are verified against the project
 keys, and any HS256 token is refused), and leave `FORWARDED_ALLOW_IPS` unset (the image default,
 `127.0.0.1`, is Nginx in the same app). Never set it to `*`.
 
-Request body caps: Nginx limits `/api/` to 1m, except the voice upload `POST
-/api/v1/assistant/transcribe`, which takes up to 11m (`infra/nginx/nginx.conf`; 10 MB of audio plus
-form framing). The API enforces the same 11 MiB on that path itself (`shared/body_limit.py`).
-Any proxy or CDN in front of Nginx must allow 11 MB bodies on that path too.
+Request body caps: Nginx limits `/api/` to 1m, except two uploads (`infra/nginx/nginx.conf`): the
+voice upload `POST /api/v1/assistant/transcribe` takes up to 11m (10 MB of audio plus form
+framing), and the card scan `POST /api/v1/assistant/card-draft` up to 4m (two photos and a
+thumbnail). The API enforces the same caps on those paths itself (`shared/body_limit.py`). Any
+proxy or CDN in front of Nginx must allow those sizes on those paths too.
 
 Verify: both containers are healthy in the dashboard. A web container that restarts in a loop
 prints the reason (`SUPABASE_URL must be a bare origin` and similar); an API container that restarts
@@ -429,6 +439,14 @@ what trips):
 
 Last, the product smoke: sign in as the admin with TOTP, add a person, create a contributor link,
 use it in a private window. (Do not send a link to anyone else yet: step 11 comes first.)
+
+Card scan, once `SUPABASE_STORAGE_KEY` is set (step 9): scan a card on Add person and save; the
+person's page shows the card's thumbnail; a scan from that page fills empty fields and replaces
+others, and clears none. Then delete that test person and, in the Supabase dashboard (Storage,
+`person-cards`, the network's folder), check that the person's folder is gone or empty. The API
+finds the files to delete by listing the folder, and it takes an entry without an `id` to be a
+sub-folder; if Storage ever lists folders differently, the delete succeeds but the photos stay.
+A folder left behind here means exactly that: stop and report it before anyone scans a real card.
 
 ## 11. Before sending the first contributor link: back up and run the restore drill
 

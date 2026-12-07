@@ -16,6 +16,53 @@ The Supabase Free plan has no backups, and it pauses a project after 7 days with
    the deploy checklist's step 3 requires, it answers 404, which is fine), so the project is not paused. This step runs even when the backup
    failed.
 
+**Card images are not backed up.** The nightly dump is of the database only. The scanned card
+photos live in the private `person-cards` bucket in Supabase Storage, which is outside it. After a
+restore (or if the bucket is ever lost), a `person_card` row may point at an image that no longer
+exists; the person's page then shows "Image unavailable" for that card. Nothing else breaks: the
+details read from the card are in the person's form fields and notes, and the card can be scanned
+again from the person's page.
+
+**Card photos no row names (reconciliation).** When Storage fails, the API logs `card objects
+delete failed` and leaves the folder. That line cannot say which folder: log redaction masks the
+digit runs in the ids, so the prefix it logs cannot be read back. Folders like that are left until
+this check removes them. Run it now and then (monthly is plenty), and after any Storage outage,
+when nobody is scanning a card. As the superuser over the session pooler (the deploy checklist's
+`$SESSION_URL`), list every card folder in the bucket that no row names:
+
+```sql
+with folder as (     -- every folder is {network}/{person}/{card} or {network}/pending/{upload}
+  select distinct split_part(name, '/', 1) || '/' || split_part(name, '/', 2) || '/'
+         || split_part(name, '/', 3) as prefix
+  from storage.objects
+  where bucket_id = 'person-cards'
+),
+named as (           -- the folders the database still points at
+  select upload_prefix as prefix from public.person_card
+  union all
+  select card_prefix from public.card_upload where card_prefix is not null
+  union all
+  select network_id || '/pending/' || id from public.card_upload
+)
+select f.prefix, c.upload_prefix as move_to
+from folder f
+left join public.person_card c    -- a saved card whose photos are stuck in pending
+  on f.prefix = c.network_id || '/pending/' || c.card_upload_id
+where f.prefix not in (select prefix from named)
+order by f.prefix;
+```
+
+A row with `move_to` set is the photos of a saved card that a failed Storage call left in pending
+(the API logs `card attach give-back failed` at error level). Do not delete them: in the Supabase
+dashboard (Storage, `person-cards`) move each file in that folder into the `move_to` folder,
+keeping its name. A give-back that failed part-way may have moved some already: move only the
+files missing from `move_to`. Every other folder it lists belongs to nothing: no card shows it and no scan can
+be saved from it. Delete those folders in the dashboard (open the network's folder, select the
+folder, Delete), then run the query again: it must return no rows. Never delete a folder the query
+did not list, and never delete through SQL on `storage.objects` (that removes the row and leaves
+the file). A `{network}/.emptyFolderPlaceholder/` row is a placeholder file the dashboard creates
+when a folder is made there by hand: it holds no photo, and deleting or ignoring it is harmless.
+
 The steps are in `scripts/backup.sh`; the workflow installs `postgresql-client-17`, `age` and `jq`
 and calls it. The file holds every contact value, so it is encrypted **before it leaves the
 runner**. Only the age *public* key is stored in GitHub; the private key never is.

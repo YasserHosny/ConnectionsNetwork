@@ -40,3 +40,6 @@ supabase/.temp/
 # Voice-add trial: the owner's voice recordings and run output stay on their machine.
 scripts/voice_add_trial/recordings/
 scripts/voice_add_trial/out/
+
+# Card trial: photos of real people's cards and their cases file stay on the owner's machine.
+scripts/voice_add_trial/cards/

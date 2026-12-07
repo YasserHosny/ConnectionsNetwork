@@ -1,4 +1,4 @@
-"""A cap on the voice upload's request body, enforced before FastAPI parses the form.
+"""A cap on the upload routes' request bodies, enforced before FastAPI parses the form.
 
 FastAPI parses a multipart form (Starlette spools the file to disk) before it resolves any
 dependency, so `current_admin` and the rate limiter run only after the whole body has been
@@ -9,8 +9,9 @@ is read, cutting it off at the chunk that passes the cap. The app then sees a di
 anything it answers to that is dropped, since the 413 has already gone out.
 
 Only the paths in `limits` are capped here; Nginx caps the rest of /api/ at 1m
-(infra/nginx/nginx.conf). The transcribe cap matches Nginx's 11m for that one path: the 10 MiB
-audio limit plus room for the form fields and multipart framing.
+(infra/nginx/nginx.conf). Each cap matches Nginx's for that one path. Transcribe: 11m, the 10 MiB
+audio limit plus room for the form fields and multipart framing. Card draft: 4m, two photos of
+1 500 000 bytes and a 200 000-byte thumbnail, plus the JSON payload and framing.
 """
 
 from __future__ import annotations
@@ -28,6 +29,9 @@ MiB = 1024 * 1024
 
 TRANSCRIBE_PATH = "/api/v1/assistant/transcribe"
 TRANSCRIBE_BODY_LIMIT = 11 * MiB
+
+CARD_DRAFT_PATH = "/api/v1/assistant/card-draft"
+CARD_DRAFT_BODY_LIMIT = 4 * MiB
 
 
 class BodySizeLimit:

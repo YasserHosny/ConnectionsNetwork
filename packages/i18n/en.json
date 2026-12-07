@@ -113,7 +113,21 @@
         "audioTooLong": "That recording is too long. Try a shorter one.",
         "audioTooLarge": "That recording is too large. Try a shorter one.",
         "unsupportedAudio": "That recording's format isn't supported. You can type instead.",
+        "cardTooLarge": "That card photo is too large. Take it again.",
+        "cardsUnavailable": "Card scanning isn't available right now.",
         "generic": "Something went wrong with the assistant. Try again."
+      },
+      "scan": {
+        "button": "Scan card",
+        "addBack": "Add the back",
+        "read": "Read card",
+        "reading": "Reading…",
+        "removeFront": "Remove front photo",
+        "removeBack": "Remove back photo",
+        "front": "Front of the card",
+        "back": "Back of the card",
+        "unsupported": "This photo format isn't supported",
+        "attachFailed": "The person was saved, but the card wasn't attached. Try again from their page."
       }
     },
     "strength": {
@@ -200,7 +214,9 @@
       "intro": "These people already have a number, email or link you typed. Open them to check, or press Save again to add this person anyway."
     },
     "edit": {
-      "loadFailed": "Could not load this person."
+      "loadFailed": "Could not load this person.",
+      "attachFailed": "Your changes were saved, but the card wasn't attached. Try scanning it again.",
+      "attaching": "Attaching the card…"
     },
     "stale": "Not confirmed for over a year",
     "lastConfirmed": "Last confirmed {{when}}",
@@ -267,6 +283,16 @@
       "tooManyRequests": "Too many tries. Wait a minute, then try again.",
       "idempotencyKeyReused": "This save was already received with different details. Use Start over to enter it again.",
       "possibleDuplicates": "Check the people listed at the top before saving."
+    },
+    "cards": {
+      "title": "Card",
+      "unavailable": "Image unavailable",
+      "older": "Older cards",
+      "scanned": "Scanned {{date}}",
+      "open": "Show the card",
+      "thumbAlt": "Business card",
+      "close": "Close",
+      "scan": "Scan card"
     }
   },
   "search": {

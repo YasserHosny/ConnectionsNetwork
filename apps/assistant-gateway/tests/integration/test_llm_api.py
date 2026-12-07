@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import base64
+import json
 import logging
 from decimal import Decimal
 from typing import Any
@@ -7,12 +9,13 @@ from typing import Any
 import httpx
 import psycopg
 import pytest
-from fakes import FakeLlm
+from fakes import FakeLlm, jpeg_header
 from fastapi.testclient import TestClient
 
 from assistant_gateway import db
+from assistant_gateway.images import image_tokens
 from assistant_gateway.main import create_app
-from assistant_gateway.pricing import Usage
+from assistant_gateway.pricing import ModelPrice, Usage, llm_worst_case
 from assistant_gateway.providers import ProviderRejected, ProviderUncertain
 from assistant_gateway.providers.llm import LlmResult
 
@@ -306,3 +309,105 @@ def test_without_an_api_key_the_app_boots_and_the_call_is_released(
     assert r.status_code == 502
     assert r.json()["code"] == "provider_unavailable"
     assert ledger_rows(conn) == [("released", None)]
+
+
+# --- Images ---------------------------------------------------------------------------------
+
+
+def _image(data: bytes) -> dict[str, str]:
+    return {"type": "image", "media_type": "image/jpeg", "data": base64.b64encode(data).decode()}
+
+
+def _reserved(conn: psycopg.Connection[Any]) -> list[Decimal]:
+    return [
+        row[0]
+        for row in conn.execute(
+            "select reserved_usd from assistant_gateway.ledger_entry order by created_at"
+        ).fetchall()
+    ]
+
+
+def test_two_images_are_counted_in_the_reservation(
+    auth: dict[str, str], conn: psycopg.Connection[Any]
+) -> None:
+    price = ModelPrice(Decimal("1.00"), Decimal("5.00"), Decimal("1.25"), Decimal("0.10"))
+    # system + the text block + the schema, one token per byte, as the route counts them.
+    text_bytes = len("Be brief.") + len("hello") + len(json.dumps(SCHEMA))
+    text_only = [{"role": "user", "content": [{"type": "text", "text": "hello"}]}]
+    with_images = [
+        {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": "hello"},
+                _image(jpeg_header(1600, 1000)),
+                _image(jpeg_header(800, 500)),
+            ],
+        }
+    ]
+    assert post_llm(FakeLlm(OK), auth, use_case="scan", messages=text_only).status_code == 200
+    assert post_llm(FakeLlm(OK), auth, use_case="scan", messages=with_images).status_code == 200
+    tokens = image_tokens(1600, 1000) + image_tokens(800, 500)
+    assert _reserved(conn) == [
+        llm_worst_case(price, text_bytes, 2000),
+        llm_worst_case(price, text_bytes + tokens, 2000),
+    ]
+
+
+def test_the_provider_receives_anthropic_shaped_image_blocks(auth: dict[str, str]) -> None:
+    front = jpeg_header(1600, 1000)
+    fake = FakeLlm(OK)
+    messages = [
+        {"role": "user", "content": "earlier"},
+        {"role": "assistant", "content": "ok"},
+        {"role": "user", "content": [{"type": "text", "text": "read"}, _image(front)]},
+    ]
+    assert post_llm(fake, auth, use_case="scan", messages=messages).status_code == 200
+    assert fake.calls[0]["messages"] == [
+        {"role": "user", "content": "earlier"},
+        {"role": "assistant", "content": "ok"},
+        {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": "read"},
+                {
+                    "type": "image",
+                    "source": {
+                        "type": "base64",
+                        "media_type": "image/jpeg",
+                        "data": base64.b64encode(front).decode(),
+                    },
+                },
+            ],
+        },
+    ]
+
+
+def test_image_bytes_never_logged(
+    auth: dict[str, str], caplog: pytest.LogCaptureFixture, capfd: pytest.CaptureFixture[str]
+) -> None:
+    # A marker inside the image bytes, so its base64 is distinctive.
+    data = jpeg_header(1600, 1000) + b"IMAGE-MARKER-9c2e" * 64
+    encoded = base64.b64encode(data).decode()
+    fake = FakeLlm(OK)
+    app = create_app(llm=fake)
+    logging.getLogger().addHandler(caplog.handler)
+    caplog.set_level(logging.DEBUG)
+    body = {
+        "use_case": "scan",
+        "end_user_id": "user-1",
+        "system": "s",
+        "messages": [{"role": "user", "content": [{"type": "text", "text": "x"}, _image(data)]}],
+        "output_schema": SCHEMA,
+    }
+    with TestClient(app) as client:
+        assert client.post("/v1/llm/messages", json=body, headers=auth).status_code == 200
+        fake.outcome = ProviderUncertain("timeout")
+        assert client.post("/v1/llm/messages", json=body, headers=auth).status_code == 502
+    out = capfd.readouterr().out
+    for needle in (encoded[:64], encoded[-64:], "IMAGE-MARKER-9c2e"):
+        assert needle not in caplog.text
+        assert needle not in out
+    assert [r.__dict__["status"] for r in caplog.records if r.getMessage() == "llm call"] == [
+        200,
+        502,
+    ]

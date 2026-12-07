@@ -219,6 +219,11 @@ NETWORK_TABLES = {
     "idempotency_key",
 }
 
+# Tables the export deliberately leaves out: business card images belong to the network's admins
+# alone and never leave through an export (the images live in a private bucket, and these rows
+# name their objects).
+NOT_EXPORTED_TABLES = {"person_card", "card_upload"}
+
 
 def fill_network(conn: psycopg.Connection[Any], network: NetworkFixture) -> dict[str, UUID]:
     """One row in every table except duplicate_dismissal (left empty on purpose)."""
@@ -259,6 +264,15 @@ def fill_network(conn: psycopg.Connection[Any], network: NetworkFixture) -> dict
     conn.execute(
         "insert into contributor_link (network_id, person_id, token_hash) values (%s, %s, %s)",
         (network.network_id, friend, TOKEN_HASH),
+    )
+    # Card rows exist, and still never appear in the export (NOT_EXPORTED_TABLES).
+    conn.execute(
+        "insert into person_card (network_id, person_id, upload_prefix, has_back)"
+        " values (%s, %s, %s, false)",
+        (network.network_id, friend, f"{network.network_id}/{friend}/card"),
+    )
+    conn.execute(
+        "insert into card_upload (network_id, has_back) values (%s, false)", (network.network_id,)
     )
     return {"friend": friend}
 
@@ -405,7 +419,7 @@ def test_export_covers_every_table_of_the_schema(conn: psycopg.Connection[Any]) 
         "select table_name from information_schema.tables"
         " where table_schema = 'public' and table_type = 'BASE TABLE'"
     ).fetchall()
-    assert {r[0] for r in rows} == NETWORK_TABLES
+    assert {r[0] for r in rows} == NETWORK_TABLES | NOT_EXPORTED_TABLES
 
 
 @pytest.mark.parametrize(

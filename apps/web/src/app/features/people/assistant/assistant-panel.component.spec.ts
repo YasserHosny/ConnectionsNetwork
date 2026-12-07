@@ -15,6 +15,8 @@ import { PersonFormComponent } from '../person-form.component';
 import type {
   AssistantStatus,
   Budget,
+  CardDraftRequest,
+  CardDraftResponse,
   PersonDraftRequest,
   PersonDraftResponse,
   TranscribeResponse,
@@ -27,6 +29,7 @@ const AVAILABLE: AssistantStatus = {
   reason: null,
   speech: { mode: 'browser', language: 'ar-EG', max_seconds: 59 },
   budget: BUDGET,
+  cards: true,
 };
 const LIMIT_MESSAGE = "The assistant has reached this month's limit. You can still fill the form by hand.";
 
@@ -46,6 +49,20 @@ class FakeAssistantService {
   readonly transcribe = jasmine
     .createSpy<(audio: Blob) => Observable<TranscribeResponse>>('transcribe')
     .and.returnValue(of({ text: '', budget: BUDGET }));
+  readonly scanCard = jasmine
+    .createSpy<
+      (request: CardDraftRequest, front: Blob, back: Blob | null, thumb: Blob) => Observable<CardDraftResponse>
+    >('scanCard')
+    .and.returnValue(of({ ...reply(), card_upload_id: 'up-1' }));
+}
+
+/** A real (tiny) PNG: the panel decodes it like a camera photo. */
+async function photo(name = 'card.png', type = 'image/png'): Promise<File> {
+  const canvas = new OffscreenCanvas(40, 25);
+  const ctx = canvas.getContext('2d')!;
+  ctx.fillStyle = '#336699';
+  ctx.fillRect(0, 0, 40, 25);
+  return new File([await canvas.convertToBlob({ type: 'image/png' })], name, { type });
 }
 
 describe('AssistantPanelComponent', () => {
@@ -765,7 +782,7 @@ describe('AssistantPanelComponent', () => {
     pending.next(reply({ changes: { nameLatin: 'Sara' } }));
     fixture.detectChanges();
 
-    expect(apply).toHaveBeenCalledOnceWith({ nameLatin: 'Sara' }, [], sent);
+    expect(apply).toHaveBeenCalledOnceWith({ nameLatin: 'Sara' }, [], sent, 'add');
   });
 
   it('edits made while a request runs win over its answer; untouched fields still apply', () => {
@@ -938,5 +955,401 @@ describe('AssistantPanelComponent', () => {
     send();
 
     expect(panelAlert()).toBe('Too many requests. Wait a moment and try again.');
+  });
+
+  describe('scan card', () => {
+    const frontInput = () => el().querySelector('app-assistant-panel input.scan-front') as HTMLInputElement | null;
+    const backInput = () => el().querySelector('app-assistant-panel input.scan-back') as HTMLInputElement | null;
+    const readButton = () => el().querySelector('app-assistant-panel button.read-card') as HTMLButtonElement | null;
+    const previews = () => Array.from(el().querySelectorAll<HTMLImageElement>('app-assistant-panel .scan-preview img'));
+
+    async function choose(input: HTMLInputElement, file: File, shown = 1): Promise<void> {
+      const files = new DataTransfer();
+      files.items.add(file);
+      input.files = files.files;
+      input.dispatchEvent(new Event('change'));
+      // The photo is decoded and re-encoded off the main thread: wait until the panel has shown it
+      // (or its refusal).
+      for (let i = 0; i < 200 && previews().length < shown && !panelAlert(); i++) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        fixture.detectChanges();
+      }
+    }
+
+    async function scanned(): Promise<void> {
+      await choose(frontInput()!, await photo());
+    }
+
+    function read(): void {
+      readButton()!.click();
+      fixture.detectChanges();
+    }
+
+    it('offers a camera button next to the mic, wrapping a keyboard-reachable file input', () => {
+      create();
+
+      const input = frontInput()!;
+      expect(input.type).toBe('file');
+      expect(input.accept).toBe('image/*');
+      expect(input.getAttribute('capture')).toBe('environment');
+      const button = input.closest('label')!;
+      expect(button.textContent).toContain('Scan card');
+      expect(el().querySelector('app-assistant-panel .controls')!.contains(button)).toBeTrue();
+      expect(input.hidden).toBeFalse();
+    });
+
+    it('is not offered when the assistant is not available', () => {
+      assistant.nextStatus = of({ available: false, reason: 'not_configured' });
+      create();
+
+      expect(frontInput()).toBeNull();
+    });
+
+    it('is not offered when card storage is not set up; voice add still is', () => {
+      assistant.nextStatus = of({ ...AVAILABLE, cards: false });
+      create();
+
+      expect(frontInput()).toBeNull();
+      expect(el().querySelector('app-assistant-panel textarea')).not.toBeNull();
+    });
+
+    it('shows a preview of the chosen photo, with an x and "Add the back"', async () => {
+      create();
+
+      await scanned();
+
+      expect(previews().length).toBe(1);
+      expect(previews()[0].src).toMatch(/^data:image\/jpeg/);
+      expect(el().querySelector('app-assistant-panel .scan-preview button.remove')).not.toBeNull();
+      expect(el().textContent).toContain('Add the back');
+      expect(readButton()!.textContent).toContain('Read card');
+      expect(readButton()!.disabled).toBeFalse();
+    });
+
+    it('Read card sends the photos as an add-mode turn; the changes apply with marks', async () => {
+      assistant.scanCard.and.returnValue(
+        of({
+          ...reply({
+            changes: { nameLatin: 'Ahmed Samir', organization: 'Vodafone', strength: 'just_met' },
+            reply: 'Read the card. Is he a friend?',
+            declined: ['phone'],
+          }),
+          card_upload_id: 'up-1',
+        }),
+      );
+      create();
+      setField('city', 'Cairo');
+      await scanned();
+
+      read();
+
+      expect(assistant.scanCard).toHaveBeenCalledTimes(1);
+      const [request, front, back, thumb] = assistant.scanCard.calls.mostRecent().args;
+      expect(request.mode).toBe('add');
+      expect(request.form.city).toBe('Cairo');
+      expect(request.form.connectedToAdmin).toBeTrue();
+      expect(request.history).toEqual([]);
+      expect(request.declined).toEqual([]);
+      expect(front.type).toBe('image/jpeg');
+      expect(back).toBeNull();
+      expect(thumb.type).toBe('image/jpeg');
+      expect(assistant.draft).not.toHaveBeenCalled();
+
+      const value = form().assistantValue();
+      expect(value.nameLatin).toBe('Ahmed Samir');
+      expect(value.organization).toBe('Vodafone');
+      expect(value.strength).toBe('just_met');
+      expect(value.city).toBe('Cairo');
+      expect(form().assistantMarked().has('organization')).toBeTrue();
+      expect(form().assistantMarked().has('strength')).toBeTrue();
+      expect(replyRegion().textContent?.trim()).toBe('Read the card. Is he a friend?');
+      // The photos are done with, and the id is kept for Save.
+      expect(previews().length).toBe(0);
+      expect(readButton()).toBeNull();
+      expect(form().cardUploads()).toEqual(['up-1']);
+    });
+
+    it('a back still being prepared when the front is taken away is dropped, not kept for the next front', async () => {
+      create();
+      await scanned();
+
+      const files = new DataTransfer();
+      files.items.add(await photo('back.png'));
+      backInput()!.files = files.files;
+      backInput()!.dispatchEvent(new Event('change'));
+      (el().querySelector('app-assistant-panel .scan-preview button.remove') as HTMLButtonElement).click();
+      fixture.detectChanges();
+      // The scan button stays disabled until the back's preparation has finished.
+      expect(frontInput()!.disabled).toBeTrue();
+      for (let i = 0; i < 200 && frontInput()!.disabled; i++) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        fixture.detectChanges();
+      }
+      expect(previews().length).toBe(0);
+
+      await scanned();
+      expect(previews().length).toBe(1);
+      read();
+      expect(assistant.scanCard.calls.mostRecent().args[2]).toBeNull();
+    });
+
+    it('names each x by its side, so a screen reader can tell them apart', async () => {
+      create();
+      await scanned();
+      await choose(backInput()!, await photo('back.png'), 2);
+
+      const labels = [...el().querySelectorAll('app-assistant-panel .scan-preview button.remove')].map((b) =>
+        b.getAttribute('aria-label'),
+      );
+      expect(labels).toEqual(['Remove front photo', 'Remove back photo']);
+
+      TestBed.inject(LocaleService).setLocale('ar');
+      fixture.detectChanges();
+      const arabic = [...el().querySelectorAll('app-assistant-panel .scan-preview button.remove')].map((b) =>
+        b.getAttribute('aria-label'),
+      );
+      expect(arabic).toEqual(['احذف صورة الوش', 'احذف صورة الضهر']);
+    });
+
+    it('sends the back too once added, and an x takes a photo away', async () => {
+      create();
+      await scanned();
+
+      expect(backInput()).not.toBeNull();
+      await choose(backInput()!, await photo('back.png'), 2);
+      expect(previews().length).toBe(2);
+      expect(backInput()).toBeNull();
+
+      (el().querySelectorAll('app-assistant-panel .scan-preview button.remove')[1] as HTMLButtonElement).click();
+      fixture.detectChanges();
+      expect(previews().length).toBe(1);
+      expect(backInput()).not.toBeNull();
+
+      await choose(backInput()!, await photo('back.png'), 2);
+      read();
+      const back = assistant.scanCard.calls.mostRecent().args[2];
+      expect(back).not.toBeNull();
+      expect(back!.type).toBe('image/jpeg');
+    });
+
+    it('removing the front leaves the back as the front', async () => {
+      create();
+      await scanned();
+      await choose(backInput()!, await photo('back.png'), 2);
+      const backSrc = previews()[1].src;
+
+      (el().querySelector('app-assistant-panel .scan-preview button.remove') as HTMLButtonElement).click();
+      fixture.detectChanges();
+
+      expect(previews().length).toBe(1);
+      expect(previews()[0].src).toBe(backSrc);
+      expect(backInput()).not.toBeNull();
+    });
+
+    it('a photo the browser cannot read says so and sends nothing', async () => {
+      create();
+
+      await choose(frontInput()!, new File(['not a picture'], 'card.heic', { type: 'image/heic' }));
+
+      expect(panelAlert()).toBe("This photo format isn't supported");
+      expect(previews().length).toBe(0);
+      expect(readButton()).toBeNull();
+      expect(assistant.scanCard).not.toHaveBeenCalled();
+      expect(assistant.draft).not.toHaveBeenCalled();
+    });
+
+    it('is busy while reading: Send and Read card are disabled', async () => {
+      const pending = new Subject<CardDraftResponse>();
+      assistant.scanCard.and.returnValue(pending);
+      create();
+      type('Sara');
+      await scanned();
+
+      read();
+
+      expect(readButton()!.disabled).toBeTrue();
+      expect(sendButton().disabled).toBeTrue();
+      expect(sendButton().getAttribute('aria-busy')).toBe('true');
+
+      pending.next({ ...reply(), card_upload_id: 'up-1' });
+      fixture.detectChanges();
+      expect(sendButton().disabled).toBeFalse();
+    });
+
+    it('a failed read says why and keeps the photos to try again', async () => {
+      assistant.scanCard.and.returnValue(throwError(() => new ApiError('cards_unavailable', 'x', 503)));
+      create();
+      await scanned();
+
+      read();
+
+      expect(panelAlert()).toBe("Card scanning isn't available right now.");
+      expect(previews().length).toBe(1);
+      expect(form().cardUploads()).toEqual([]);
+      expect(readButton()!.disabled).toBeFalse();
+    });
+
+    it('shows a message for each card error code', async () => {
+      const cases: [string, string][] = [
+        ['image_too_large', 'That card photo is too large. Take it again.'],
+        ['request_too_large', 'That card photo is too large. Take it again.'],
+        ['unsupported_image', "This photo format isn't supported"],
+        ['cards_not_configured', "Card scanning isn't available right now."],
+        ['assistant_budget_exhausted', "The assistant has reached this month's limit. You can still fill the form by hand."],
+      ];
+      create();
+      await scanned();
+      for (const [code, message] of cases) {
+        assistant.scanCard.and.returnValue(throwError(() => new ApiError(code, 'x', 500)));
+        read();
+        expect(panelAlert()).withContext(code).toBe(message);
+      }
+    });
+
+    it('a voice or typed Send after a scan carries the [card] turn and what was declined', async () => {
+      assistant.scanCard.and.returnValue(
+        of({ ...reply({ reply: 'Read the card.', declined: ['phone'] }), card_upload_id: 'up-1' }),
+      );
+      create();
+      await scanned();
+      read();
+
+      type('He is a friend');
+      send();
+      expect(lastRequest().history).toEqual([{ utterance: '[card]', reply: 'Read the card.' }]);
+      expect(lastRequest().declined).toEqual(['phone']);
+
+      emit('transcript', { text: 'and he lives in Giza' });
+      send();
+      expect(lastRequest().history).toEqual([
+        { utterance: '[card]', reply: 'Read the card.' },
+        { utterance: 'He is a friend', reply: 'Noted.' },
+      ]);
+    });
+
+    it('a scan after a conversation sends the turns so far', async () => {
+      create();
+      type('Sara');
+      send();
+
+      await scanned();
+      read();
+
+      expect(assistant.scanCard.calls.mostRecent().args[0].history).toEqual([{ utterance: 'Sara', reply: 'Noted.' }]);
+    });
+
+    it('keeps the id of every card read, and forgets them when the form is discarded', async () => {
+      TestBed.inject(DraftStore).save('add-person', { nameLatin: 'Sara Draft', strength: 'strong' });
+      assistant.scanCard.and.returnValues(
+        of({ ...reply(), card_upload_id: 'up-1' }),
+        of({ ...reply(), card_upload_id: 'up-2' }),
+      );
+      create();
+      await scanned();
+      read();
+      await scanned();
+      read();
+      expect(form().cardUploads()).toEqual(['up-1', 'up-2']);
+
+      (el().querySelector('button.discard') as HTMLButtonElement).click();
+      fixture.detectChanges();
+
+      expect(form().cardUploads()).toEqual([]);
+    });
+
+    it('an answer that arrives after the form was reset is dropped, with its upload', async () => {
+      TestBed.inject(DraftStore).save('add-person', { nameLatin: 'Sara Draft', strength: 'strong' });
+      const pending = new Subject<CardDraftResponse>();
+      assistant.scanCard.and.returnValue(pending);
+      create();
+      await scanned();
+      read();
+
+      (el().querySelector('button.discard') as HTMLButtonElement).click();
+      fixture.detectChanges();
+      pending.next({ ...reply({ changes: { organization: 'Vodafone' } }), card_upload_id: 'up-9' });
+      fixture.detectChanges();
+
+      expect(form().assistantValue().organization).toBe('');
+      expect(form().cardUploads()).toEqual([]);
+    });
+
+    it('Read card is disabled while the form is locked to a failed create', async () => {
+      create();
+      await scanned();
+      submitter.and.returnValue(throwError(() => new ApiError('network_error', 'x', 0)));
+      setField('nameLatin', 'Sara');
+      (el().querySelector('mat-radio-button[value="weak"] input') as HTMLInputElement).click();
+      el().querySelector('form')?.dispatchEvent(new Event('submit'));
+      await fixture.whenStable();
+      fixture.detectChanges();
+
+      expect(form().assistantBlocked()).toBeTrue();
+      expect(readButton()!.disabled).toBeTrue();
+    });
+
+    describe('scan only (Edit person)', () => {
+      const EXISTING: Partial<PersonFormValue> = {
+        nameLatin: 'Omar Said',
+        organization: 'Acme',
+        contacts: [{ kind: 'phone', value: '01012345678' }],
+      };
+
+      function createScanOnly(): void {
+        create({ mode: 'edit', draftKey: 'edit-person:p-7', initial: EXISTING, assistantScanOnly: true });
+      }
+
+      it('shows the camera button without a text box, mic, language switch or Send', () => {
+        createScanOnly();
+
+        expect(panel()).not.toBeNull();
+        expect(frontInput()).not.toBeNull();
+        expect(box()).toBeNull();
+        expect(el().querySelector('app-assistant-panel label.box-label')).toBeNull();
+        expect(mic()).toBeNull();
+        expect(el().querySelector('app-assistant-panel .speech-language')).toBeNull();
+        expect(sendButton()).toBeNull();
+      });
+
+      it('reads the card as an update-mode turn: a new phone is added, the old one kept, strength left alone', async () => {
+        assistant.scanCard.and.returnValue(
+          of({
+            ...reply({
+              changes: {
+                contacts: [{ kind: 'phone', value: '01198765432' }],
+                organization: 'Vodafone',
+                strength: 'strong',
+              },
+              reply: 'Updated from the card.',
+            }),
+            card_upload_id: 'up-5',
+          }),
+        );
+        createScanOnly();
+        await scanned();
+
+        read();
+
+        const [request] = assistant.scanCard.calls.mostRecent().args;
+        expect(request.mode).toBe('update');
+        expect(request.form.organization).toBe('Acme');
+        const value = form().assistantValue();
+        expect(value.contacts).toEqual([
+          { kind: 'phone', value: '01012345678' },
+          { kind: 'phone', value: '01198765432' },
+        ]);
+        expect(value.organization).toBe('Vodafone');
+        expect(value.strength).toBeNull();
+        expect(form().assistantMarked().has('organization')).toBeTrue();
+        expect(replyRegion().textContent?.trim()).toBe('Updated from the card.');
+        expect(form().cardUploads()).toEqual(['up-5']);
+      });
+
+      it('is not shown on Edit person unless scan only is asked for', () => {
+        create({ mode: 'edit', draftKey: 'edit-person:p-7', initial: EXISTING });
+
+        expect(el().querySelector('app-assistant-panel')).toBeNull();
+      });
+    });
   });
 });

@@ -12,7 +12,8 @@ The caps, by path:
 - ``/v1/speech/transcribe``: the 10 MB audio cap plus 1 MB for the form fields and multipart
   framing.
 - ``/v1/llm/messages``: ``llm_body_limit``, derived from the config, so no request whose text fits
-  its use case's ``max_input_chars`` can be refused here, however its JSON is encoded.
+  its use case's ``max_input_chars`` can be refused here, however its JSON is encoded, nor one
+  whose images fit its ``max_images`` and ``max_image_bytes``.
 - Anything else: 64 KiB. No other route takes a body.
 """
 
@@ -40,23 +41,34 @@ DEFAULT_BODY_LIMIT = 64 * KiB
 # encoder (Python's json.dumps default) as a surrogate pair, two \uXXXX. Arabic, escaped the same
 # way, takes 6; sent as UTF-8 it takes 2.
 _JSON_BYTES_PER_CHAR = 12
-# Field names, quotes, up to 40 message wrappers, and output_schema, which has no character limit
-# of its own.
+# Field names, quotes, up to 40 message wrappers (10 content blocks each), and output_schema,
+# which has no character limit of its own.
 _JSON_OVERHEAD = 256 * KiB
 _MIN_LLM_BODY_LIMIT = 1 * MiB
 
 
 def llm_body_limit(config: GatewayConfig) -> int:
-    """The /v1/llm/messages cap: room for the largest ``max_input_chars`` at 12 bytes a char.
+    """The /v1/llm/messages cap: room for the largest use case's text and images.
 
-    With the default 20 000 characters that is under 0.5 MB, so the 1 MB floor applies; a config
-    that raises ``max_input_chars`` raises the cap with it.
+    Text takes 12 bytes a character of ``max_input_chars``. Each of ``max_images`` takes the base64
+    length of ``max_image_bytes`` (4 bytes per 3, and base64 needs no JSON escaping). With the
+    default 20 000 characters and no images that is under 0.5 MB, so the 1 MB floor applies; a
+    config that raises either raises the cap with it.
     """
-    chars = max(
-        (case.max_input_chars for app in config.apps.values() for case in app.use_cases.values()),
+    largest = max(
+        (
+            case.max_input_chars * _JSON_BYTES_PER_CHAR
+            + case.max_images * _base64_length(case.max_image_bytes)
+            for app in config.apps.values()
+            for case in app.use_cases.values()
+        ),
         default=0,
     )
-    return max(_MIN_LLM_BODY_LIMIT, chars * _JSON_BYTES_PER_CHAR + _JSON_OVERHEAD)
+    return max(_MIN_LLM_BODY_LIMIT, largest + _JSON_OVERHEAD)
+
+
+def _base64_length(size: int) -> int:
+    return 4 * -(-size // 3)
 
 
 class BodySizeLimit:

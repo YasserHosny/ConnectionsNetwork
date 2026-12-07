@@ -237,6 +237,9 @@ def test_unknown_timezone_is_an_error(tmp_path: Path) -> None:
         ("max_audio_seconds", 0),
         ("max_audio_seconds", 601),
         ("effort", "extreme"),
+        ("max_images", -1),
+        ("max_images", 5),
+        ("max_image_bytes", 0),
     ],
 )
 def test_use_case_bounds_are_enforced(tmp_path: Path, field: str, value: object) -> None:
@@ -244,6 +247,18 @@ def test_use_case_bounds_are_enforced(tmp_path: Path, field: str, value: object)
 
     with pytest.raises(ConfigError, match=rf"person_add\.{field}"):
         load_config(path, ENV)
+
+
+def test_images_default_to_none(tmp_path: Path) -> None:
+    case = load_config(write(tmp_path), ENV).apps["connections"].use_cases["person_add"]
+    assert (case.max_images, case.max_image_bytes) == (0, 1_500_000)
+
+
+def test_max_images_loads(tmp_path: Path) -> None:
+    path = write(tmp_path, lambda d: use_case(d).update(max_images=2, max_image_bytes=1_000_000))
+
+    case = load_config(path, ENV).apps["connections"].use_cases["person_add"]
+    assert (case.max_images, case.max_image_bytes) == (2, 1_000_000)
 
 
 def test_unknown_field_is_an_error(tmp_path: Path) -> None:

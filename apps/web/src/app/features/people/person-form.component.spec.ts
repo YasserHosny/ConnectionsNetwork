@@ -1309,6 +1309,18 @@ describe('PersonFormComponent', () => {
         expect(marked()).toEqual(['headline']);
       });
 
+      it('never blanks a saved text field, even when the answer is blank', () => {
+        create({ mode: 'edit', draftKey: 'edit-person:p-7', initial: { ...EXISTING, headline: 'Lead' } });
+
+        update({ organization: '   ', headline: '', city: 'Giza' });
+
+        const value = form().assistantValue();
+        expect(value.organization).toBe('Acme');
+        expect(value.headline).toBe('Lead');
+        expect(value.city).toBe('Giza');
+        expect(marked()).toEqual(['city']);
+      });
+
       it('marks nothing for lists the answer only repeats', () => {
         create({ mode: 'edit', draftKey: 'edit-person:p-7', initial: EXISTING });
 

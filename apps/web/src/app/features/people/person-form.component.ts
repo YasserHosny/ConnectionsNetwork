@@ -882,9 +882,13 @@ export class PersonFormComponent implements OnInit, AssistantFormHost {
     const editedSinceSent = (field: AssistantField): boolean =>
       sent !== undefined && JSON.stringify(now[field]) !== JSON.stringify(sent[field]);
     const targetChanged = sent !== undefined && JSON.stringify(now.connectTo) !== JSON.stringify(sent.connectTo);
-    // Update mode fills or replaces, never removes (spec 4.1): a cleared field is skipped.
+    // Update mode fills or replaces, never removes (spec 4.1): a cleared or blank field is skipped.
+    const blank = (field: AssistantField): boolean => {
+      const value = changes[field];
+      return value === null || (typeof value === 'string' && value.trim() === '');
+    };
     const skipped = (field: AssistantField): boolean =>
-      (mode === 'update' && (CONNECTION_FIELDS.has(field) || changes[field] === null)) ||
+      (mode === 'update' && (CONNECTION_FIELDS.has(field) || blank(field))) ||
       editedSinceSent(field) ||
       (targetChanged && CONNECTION_FIELDS.has(field)) ||
       (field === 'strength' && now.connectTo !== null);

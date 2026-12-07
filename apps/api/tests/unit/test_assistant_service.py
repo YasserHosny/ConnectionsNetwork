@@ -431,6 +431,22 @@ def test_update_mode_never_clears_a_saved_field() -> None:
     assert r.changes == {"profession": "Engineer"}
 
 
+def test_update_mode_never_blanks_a_saved_text_field() -> None:
+    r, _ = run_card(
+        changes_of(organization="   ", headline="", city="Giza"),
+        form={"organization": "Acme", "headline": "Lead", "city": "Cairo"},
+        mode="update",
+    )
+
+    assert r.changes == {"city": "Giza"}
+
+
+def test_add_mode_takes_blank_text_as_returned() -> None:
+    r, _ = run_card(changes_of(organization="  ", nameLatin="Sara"))
+
+    assert r.changes["organization"] == ""
+
+
 def test_update_mode_drops_a_connection_note() -> None:
     r, _ = run_card(changes_of(connectionNote="Met at a fair", city="Cairo"), mode="update")
 

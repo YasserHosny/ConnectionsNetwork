@@ -841,33 +841,195 @@ describe('PersonFormComponent', () => {
     }));
   });
 
-  it('hides the contact picker button when the browser lacks the Contact Picker API', () => {
-    create();
+  describe('importing a contact from the phone', () => {
+    const giveContacts = (select: () => Promise<unknown>) =>
+      Object.defineProperty(navigator, 'contacts', { configurable: true, value: { select } });
+    const atTop = (selector: string) => el().querySelector(`form > ${selector}`) as HTMLElement | null;
+    const inContacts = (selector: string) => el().querySelector(`fieldset.contacts ${selector}`) as HTMLElement | null;
+    const contactValues = () =>
+      Array.from(el().querySelectorAll<HTMLInputElement>('fieldset.contacts input.contact-value')).map((i) => i.value);
 
-    expect(el().querySelector('button.pick-contact')).toBeNull();
-  });
+    const card = (name: string, tel: string) => ['BEGIN:VCARD', `FN:${name}`, `TEL:${tel}`, 'END:VCARD'].join('\n');
+    const nameLatin = () => (el().querySelector('input[formControlName="nameLatin"]') as HTMLInputElement).value;
+    const cardAlert = () => el().querySelector('fieldset.contacts [role="alert"]')?.textContent?.trim();
 
-  it('fills name, phone and email from the picked contact', async () => {
-    Object.defineProperty(navigator, 'contacts', {
-      configurable: true,
-      value: {
-        select: () => Promise.resolve([{ name: ['Sara Ali'], tel: ['0101 234 5678'], email: ['s@example.com'] }]),
-      },
+    /** Chooses a .vcf file without waiting for it to be read. */
+    function selectCard(text = ''): void {
+      const input = el().querySelector('input.card-file') as HTMLInputElement;
+      const files = new DataTransfer();
+      files.items.add(new File([text], 'Sara Ali.vcf', { type: 'text/vcard' }));
+      input.files = files.files;
+      input.dispatchEvent(new Event('change'));
+    }
+
+    async function settle(): Promise<void> {
+      await new Promise((resolve) => setTimeout(resolve));
+      fixture.detectChanges();
+    }
+
+    /** Reading a chosen file waits until the test hands over its text. */
+    function holdReads(): ((text: string) => void)[] {
+      const reads: ((text: string) => void)[] = [];
+      spyOn(File.prototype, 'text').and.callFake(() => new Promise<string>((resolve) => reads.push(resolve)));
+      return reads;
+    }
+
+    /** Chooses a .vcf file, then waits (up to a second) for the form to show what it held. */
+    async function chooseCard(text: string): Promise<void> {
+      const input = el().querySelector('input.card-file') as HTMLInputElement;
+      const files = new DataTransfer();
+      files.items.add(new File([text], 'Sara Ali.vcf', { type: 'text/vcard' }));
+      input.files = files.files;
+      // What the form holds and says; markup alone changes for other reasons while the file is read.
+      const shown = () =>
+        JSON.stringify([
+          Array.from(el().querySelectorAll<HTMLInputElement>('form input:not([type=file])')).map((i) => i.value),
+          el().querySelector('fieldset.contacts [role="alert"]')?.textContent,
+        ]);
+      const before = shown();
+      input.dispatchEvent(new Event('change'));
+      for (let waited = 0; waited < 1000 && shown() === before; waited += 10) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        fixture.detectChanges();
+      }
+    }
+
+    afterEach(() => delete (navigator as unknown as Record<string, unknown>)['contacts']);
+
+    it('offers the contacts list at the top and in Contact details where the phone has one', () => {
+      giveContacts(() => Promise.resolve([]));
+      create();
+
+      expect(atTop('button.pick-contact')).not.toBeNull();
+      expect(inContacts('button.pick-contact')).not.toBeNull();
+      expect(el().querySelector('button.import-card')).toBeNull();
     });
-    create();
 
-    (el().querySelector('button.pick-contact') as HTMLButtonElement).click();
-    await fixture.whenStable();
-    fixture.detectChanges();
-    chooseStrength('weak');
-    await submit();
+    it('offers a contact card import at the top and in Contact details elsewhere (iPhone)', () => {
+      create();
 
-    const value = submitter.calls.mostRecent().args[0];
-    expect(value.nameLatin).toBe('Sara Ali');
-    expect(value.contacts).toEqual([
-      { kind: 'phone', value: '0101 234 5678' },
-      { kind: 'email', value: 's@example.com' },
-    ]);
+      expect(el().querySelector('button.pick-contact')).toBeNull();
+      expect(atTop('button.import-card')).not.toBeNull();
+      expect(inContacts('button.import-card')).not.toBeNull();
+      expect((el().querySelector('input.card-file') as HTMLInputElement).accept).toContain('.vcf');
+    });
+
+    it('fills the name and every phone and email of the contact picked in Contact details', async () => {
+      giveContacts(() =>
+        Promise.resolve([{ name: ['Sara Ali'], tel: ['0101 234 5678', '02 555 1234'], email: ['s@example.com'] }]),
+      );
+      create();
+
+      inContacts('button.pick-contact')!.click();
+      await fixture.whenStable();
+      fixture.detectChanges();
+      chooseStrength('weak');
+      await submit();
+
+      const value = submitter.calls.mostRecent().args[0];
+      expect(value.nameLatin).toBe('Sara Ali');
+      expect(value.contacts).toEqual([
+        { kind: 'phone', value: '0101 234 5678' },
+        { kind: 'phone', value: '02 555 1234' },
+        { kind: 'email', value: 's@example.com' },
+      ]);
+    });
+
+    it('fills the name, phones and email from a chosen contact card', async () => {
+      create();
+      inContacts('button.import-card')!.click();
+
+      await chooseCard(
+        ['BEGIN:VCARD', 'VERSION:3.0', 'FN:سارة علي', 'TEL;type=CELL:0101 234 5678', 'EMAIL:s@example.com', 'END:VCARD'].join(
+          '\r\n',
+        ),
+      );
+
+      expect((el().querySelector('input[formControlName="nameAr"]') as HTMLInputElement).value).toBe('سارة علي');
+      expect(contactValues()).toEqual(['0101 234 5678', 's@example.com']);
+    });
+
+    it('keeps a name already typed and skips numbers already there', async () => {
+      create();
+      setText('nameLatin', 'Sara');
+      const first = el().querySelector('fieldset.contacts input.contact-value') as HTMLInputElement;
+      first.value = '01012345678';
+      first.dispatchEvent(new Event('input'));
+
+      await chooseCard(['BEGIN:VCARD', 'FN:Sara Ali', 'TEL:0101 234 5678', 'TEL:02 555 1234', 'END:VCARD'].join('\n'));
+
+      expect((el().querySelector('input[formControlName="nameLatin"]') as HTMLInputElement).value).toBe('Sara');
+      expect(contactValues()).toEqual(['01012345678', '02 555 1234']);
+    });
+
+    it('says so when the chosen file holds no name, number or email', async () => {
+      create();
+
+      await chooseCard('not a contact card');
+
+      expect(el().querySelector('fieldset.contacts [role="alert"]')?.textContent?.trim()).toBe(
+        'That file has no contact in it. In Contacts, open the person, tap Share Contact and save it to Files.',
+      );
+    });
+
+    it('says so when the chosen file cannot be read', async () => {
+      spyOn(File.prototype, 'text').and.rejectWith(new DOMException('gone', 'NotReadableError'));
+      create();
+
+      selectCard();
+      await settle();
+
+      expect(cardAlert()).toBe("We couldn't read that file. Choose the contact card again.");
+    });
+
+    it('keeps emails that differ only by a dot, and skips one that differs only in case', async () => {
+      create();
+      const kind = el().querySelector('fieldset.contacts select') as HTMLSelectElement;
+      kind.value = 'email';
+      kind.dispatchEvent(new Event('change'));
+      const first = el().querySelector('fieldset.contacts input.contact-value') as HTMLInputElement;
+      first.value = 'sara.ali@example.org';
+      first.dispatchEvent(new Event('input'));
+
+      await chooseCard(
+        ['BEGIN:VCARD', 'FN:Sara Ali', 'EMAIL:saraali@example.org', 'EMAIL:Sara.Ali@Example.org', 'END:VCARD'].join('\n'),
+      );
+
+      expect(contactValues()).toEqual(['sara.ali@example.org', 'saraali@example.org']);
+    });
+
+    it('applies only the card chosen last when two are read at once', async () => {
+      const reads = holdReads();
+      create();
+
+      selectCard();
+      selectCard();
+      reads[1](card('Omar Hassan', '0122 222 2222'));
+      await settle();
+      reads[0](card('Sara Ali', '0101 234 5678'));
+      await settle();
+
+      expect(nameLatin()).toBe('Omar Hassan');
+      expect(contactValues()).toEqual(['0122 222 2222']);
+    });
+
+    it('holds Save until the chosen card has been read', async () => {
+      const reads = holdReads();
+      create();
+      setText('nameLatin', 'Sara Ali');
+      chooseStrength('weak');
+
+      selectCard();
+      fixture.detectChanges();
+      expect((el().querySelector('button.save') as HTMLButtonElement).disabled).toBeTrue();
+      await submit();
+      expect(submitter).not.toHaveBeenCalled();
+
+      reads[0](card('Sara Ali', '0101 234 5678'));
+      await settle();
+      await submit();
+      expect(submitter.calls.mostRecent().args[0].contacts).toEqual([{ kind: 'phone', value: '0101 234 5678' }]);
+    });
   });
 
   describe('a new person starts with one WhatsApp number field', () => {

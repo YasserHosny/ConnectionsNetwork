@@ -3,6 +3,7 @@ import {
   ChangeDetectorRef,
   Component,
   DestroyRef,
+  ElementRef,
   computed,
   effect,
   Injector,
@@ -50,6 +51,7 @@ import { type Observable, debounceTime, map, tap } from 'rxjs';
 
 import { ApiClient, toApiError } from '../../core/api.client';
 import { IsolatePipe } from '../../core/bidi';
+import { type ContactCard, readContactCard } from '../../core/contact-card';
 import { isContactPickerSupported, pickContact } from '../../core/contact-picker';
 import { DraftStore } from '../../core/draft.store';
 import { IDEMPOTENCY_KEY_PATTERN, newIdempotencyKey } from '../../core/idempotency';
@@ -77,6 +79,19 @@ import { PersonPickerComponent } from './person-picker.component';
 import { TagInputComponent } from './tag-input.component';
 
 const ARABIC_SCRIPT = /[؀-ۿ]/;
+
+/** A contact card is a few KB, or a few hundred with a photo; anything bigger is not one. */
+const MAX_CARD_BYTES = 5 * 1024 * 1024;
+
+/**
+ * The same email in any case, or the same number however it is spaced: "0101 234-5678" is
+ * "01012345678". An email keeps its dots: sara.ali@ and saraali@ are two addresses.
+ */
+const sameContact = (email: boolean, a: string, b: string): boolean => {
+  const plain = (value: string) => (email ? value.trim() : value.replace(/[\s().-]/g, '')).toLowerCase();
+  return plain(a) === plain(b);
+};
+
 const DAY_MS = 24 * 60 * 60 * 1000;
 /** The value field says what goes in it ("WhatsApp number"), following the row's type. */
 const CONTACT_VALUE_LABEL: Readonly<Record<ContactKind, string>> = {
@@ -272,18 +287,38 @@ const nameRequired = (group: AbstractControl): ValidationErrors | null =>
         </div>
       }
 
-      @if (pickerSupported) {
-        <button
-          mat-stroked-button
-          type="button"
-          class="pick-contact"
+      <!-- Android Chrome opens the phone's contacts; elsewhere (iPhone) a shared contact card is read. -->
+      <ng-template #importContact>
+        @if (pickerSupported) {
+          <button
+            mat-stroked-button
+            type="button"
+            class="pick-contact"
+            [disabled]="locked()"
+            (click)="pickFromContacts()"
+          >
+            <mat-icon aria-hidden="true">contacts</mat-icon>
+            {{ 'person.form.pickFromContacts' | translate }}
+          </button>
+        } @else {
+          <button mat-stroked-button type="button" class="import-card" [disabled]="locked()" (click)="chooseCard()">
+            <mat-icon aria-hidden="true">contacts</mat-icon>
+            {{ 'person.form.importCard' | translate }}
+          </button>
+        }
+      </ng-template>
+      @if (!pickerSupported) {
+        <input
+          #cardFile
+          type="file"
+          class="card-file"
+          accept=".vcf,text/vcard,text/x-vcard"
+          hidden
           [disabled]="locked()"
-          (click)="pickFromContacts()"
-        >
-          <mat-icon aria-hidden="true">contacts</mat-icon>
-          {{ 'person.form.pickFromContacts' | translate }}
-        </button>
+          (change)="importCard($event)"
+        />
       }
+      <ng-container *ngTemplateOutlet="importContact" />
 
       <section class="names">
         <mat-form-field appearance="outline" subscriptSizing="dynamic">
@@ -332,9 +367,17 @@ const nameRequired = (group: AbstractControl): ValidationErrors | null =>
             </button>
           </div>
         }
-        <button mat-stroked-button type="button" class="add-row" [disabled]="locked()" (click)="addContact()">
-          {{ 'person.form.addContact' | translate }}
-        </button>
+        <div class="row-actions">
+          <button mat-stroked-button type="button" class="add-row" [disabled]="locked()" (click)="addContact()">
+            {{ 'person.form.addContact' | translate }}
+          </button>
+          <ng-container *ngTemplateOutlet="importContact" />
+        </div>
+        @if (cardProblem(); as problem) {
+          <p class="field-error" role="alert">
+            {{ (problem === 'unreadable' ? 'person.form.cardUnreadable' : 'person.form.cardEmpty') | translate }}
+          </p>
+        }
       </fieldset>
 
       @if (mode() === 'add') {
@@ -531,7 +574,7 @@ const nameRequired = (group: AbstractControl): ValidationErrors | null =>
         </div>
       }
 
-      <button mat-flat-button type="submit" class="save" [disabled]="busy() || done() || locked()">
+      <button mat-flat-button type="submit" class="save" [disabled]="busy() || done() || locked() || readingCard()">
         {{ (busy() ? 'person.form.saving' : 'person.form.save') | translate }}
       </button>
     </form>
@@ -651,6 +694,15 @@ const nameRequired = (group: AbstractControl): ValidationErrors | null =>
     .add-row {
       margin-block-start: 8px;
     }
+    .row-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .row-actions .pick-contact,
+    .row-actions .import-card {
+      margin-block-start: 8px;
+    }
     .error p {
       margin-block: 0 8px;
     }
@@ -751,6 +803,13 @@ export class PersonFormComponent implements OnInit, AssistantFormHost {
   protected readonly contactKinds = CONTACT_KIND_OPTIONS;
   protected readonly contactValueLabel = CONTACT_VALUE_LABEL;
   protected readonly pickerSupported = isContactPickerSupported();
+  private readonly cardFile = viewChild<ElementRef<HTMLInputElement>>('cardFile');
+  /** The chosen file held no name, number or email, or could not be read. */
+  protected readonly cardProblem = signal<'empty' | 'unreadable' | null>(null);
+  /** A chosen card is being read: Save waits for it, so the save has what it held. */
+  protected readonly readingCard = signal(false);
+  /** Counts card choices, so a read that a newer choice overtook is dropped. */
+  private cardChoices = 0;
 
   protected readonly form = this.fb.group(
     {
@@ -975,12 +1034,49 @@ export class PersonFormComponent implements OnInit, AssistantFormHost {
     if (this.locked()) return;
     const picked = await pickContact();
     if (!picked || this.locked()) return;
-    const { nameAr, nameLatin } = this.form.controls;
-    if (picked.name && !hasName({ nameAr: nameAr.value, nameLatin: nameLatin.value })) {
-      (ARABIC_SCRIPT.test(picked.name) ? nameAr : nameLatin).setValue(picked.name);
+    this.fillFromContact(picked);
+  }
+
+  protected chooseCard(): void {
+    if (this.locked()) return;
+    this.cardFile()?.nativeElement.click();
+  }
+
+  /** A contact card (.vcf) chosen from Files, as Contacts on iPhone saves one with Share Contact. */
+  protected async importCard(event: Event): Promise<void> {
+    const input = event.target as HTMLInputElement;
+    const file = input.files?.[0];
+    input.value = ''; // so choosing the same file again reads it again
+    if (!file || this.locked()) return;
+    const choice = ++this.cardChoices;
+    this.readingCard.set(true);
+    let text: string | null;
+    try {
+      text = file.size <= MAX_CARD_BYTES ? await file.text() : '';
+    } catch {
+      text = null;
     }
-    if (picked.tel) this.addContactOnce('phone', picked.tel);
-    if (picked.email) this.addContactOnce('email', picked.email);
+    if (choice !== this.cardChoices) return;
+    this.readingCard.set(false);
+    this.cdr.markForCheck();
+    if (this.locked()) return;
+    const card = text === null ? null : readContactCard(text);
+    if (!card || (!card.name && !card.tels.length && !card.emails.length)) {
+      this.cardProblem.set(card ? 'empty' : 'unreadable');
+      return;
+    }
+    this.fillFromContact(card);
+  }
+
+  /** Fills an empty name and adds the contact's numbers and emails the form does not have yet. */
+  private fillFromContact(contact: ContactCard): void {
+    const { nameAr, nameLatin } = this.form.controls;
+    if (contact.name && !hasName({ nameAr: nameAr.value, nameLatin: nameLatin.value })) {
+      (ARABIC_SCRIPT.test(contact.name) ? nameAr : nameLatin).setValue(contact.name);
+    }
+    contact.tels.forEach((tel) => this.addContactOnce('phone', tel));
+    contact.emails.forEach((email) => this.addContactOnce('email', email));
+    this.cardProblem.set(null);
     this.moreOpen.set(true);
     this.cdr.markForCheck();
   }
@@ -998,7 +1094,7 @@ export class PersonFormComponent implements OnInit, AssistantFormHost {
   }
 
   protected submit(): void {
-    if (this.busy() || this.done()) return;
+    if (this.busy() || this.done() || this.readingCard()) return;
     // Save is disabled while locked; a submit that still arrives (Enter) is the retry.
     if (this.locked()) {
       this.retry();
@@ -1215,9 +1311,12 @@ export class PersonFormComponent implements OnInit, AssistantFormHost {
     contacts.forEach((c) => this.addContact(c.kind, c.value));
   }
 
+  /** Adds a contact unless the form has it: a number under any number kind, written any way. */
   private addContactOnce(kind: ContactKind, value: string): void {
     const exists = this.contacts.controls.some(
-      (row) => row.controls.kind.value === kind && row.controls.value.value.trim() === value,
+      (row) =>
+        (row.controls.kind.value === 'email') === (kind === 'email') &&
+        sameContact(kind === 'email', row.controls.value.value, value),
     );
     if (exists) return;
     const empty = this.contacts.controls.find((row) => row.controls.value.value.trim() === '');

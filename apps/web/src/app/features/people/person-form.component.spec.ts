@@ -849,6 +849,31 @@ describe('PersonFormComponent', () => {
     const contactValues = () =>
       Array.from(el().querySelectorAll<HTMLInputElement>('fieldset.contacts input.contact-value')).map((i) => i.value);
 
+    const card = (name: string, tel: string) => ['BEGIN:VCARD', `FN:${name}`, `TEL:${tel}`, 'END:VCARD'].join('\n');
+    const nameLatin = () => (el().querySelector('input[formControlName="nameLatin"]') as HTMLInputElement).value;
+    const cardAlert = () => el().querySelector('fieldset.contacts [role="alert"]')?.textContent?.trim();
+
+    /** Chooses a .vcf file without waiting for it to be read. */
+    function selectCard(text = ''): void {
+      const input = el().querySelector('input.card-file') as HTMLInputElement;
+      const files = new DataTransfer();
+      files.items.add(new File([text], 'Sara Ali.vcf', { type: 'text/vcard' }));
+      input.files = files.files;
+      input.dispatchEvent(new Event('change'));
+    }
+
+    async function settle(): Promise<void> {
+      await new Promise((resolve) => setTimeout(resolve));
+      fixture.detectChanges();
+    }
+
+    /** Reading a chosen file waits until the test hands over its text. */
+    function holdReads(): ((text: string) => void)[] {
+      const reads: ((text: string) => void)[] = [];
+      spyOn(File.prototype, 'text').and.callFake(() => new Promise<string>((resolve) => reads.push(resolve)));
+      return reads;
+    }
+
     /** Chooses a .vcf file, then waits (up to a second) for the form to show what it held. */
     async function chooseCard(text: string): Promise<void> {
       const input = el().querySelector('input.card-file') as HTMLInputElement;
@@ -945,6 +970,65 @@ describe('PersonFormComponent', () => {
       expect(el().querySelector('fieldset.contacts [role="alert"]')?.textContent?.trim()).toBe(
         'That file has no contact in it. In Contacts, open the person, tap Share Contact and save it to Files.',
       );
+    });
+
+    it('says so when the chosen file cannot be read', async () => {
+      spyOn(File.prototype, 'text').and.rejectWith(new DOMException('gone', 'NotReadableError'));
+      create();
+
+      selectCard();
+      await settle();
+
+      expect(cardAlert()).toBe("We couldn't read that file. Choose the contact card again.");
+    });
+
+    it('keeps emails that differ only by a dot, and skips one that differs only in case', async () => {
+      create();
+      const kind = el().querySelector('fieldset.contacts select') as HTMLSelectElement;
+      kind.value = 'email';
+      kind.dispatchEvent(new Event('change'));
+      const first = el().querySelector('fieldset.contacts input.contact-value') as HTMLInputElement;
+      first.value = 'sara.ali@example.org';
+      first.dispatchEvent(new Event('input'));
+
+      await chooseCard(
+        ['BEGIN:VCARD', 'FN:Sara Ali', 'EMAIL:saraali@example.org', 'EMAIL:Sara.Ali@Example.org', 'END:VCARD'].join('\n'),
+      );
+
+      expect(contactValues()).toEqual(['sara.ali@example.org', 'saraali@example.org']);
+    });
+
+    it('applies only the card chosen last when two are read at once', async () => {
+      const reads = holdReads();
+      create();
+
+      selectCard();
+      selectCard();
+      reads[1](card('Omar Hassan', '0122 222 2222'));
+      await settle();
+      reads[0](card('Sara Ali', '0101 234 5678'));
+      await settle();
+
+      expect(nameLatin()).toBe('Omar Hassan');
+      expect(contactValues()).toEqual(['0122 222 2222']);
+    });
+
+    it('holds Save until the chosen card has been read', async () => {
+      const reads = holdReads();
+      create();
+      setText('nameLatin', 'Sara Ali');
+      chooseStrength('weak');
+
+      selectCard();
+      fixture.detectChanges();
+      expect((el().querySelector('button.save') as HTMLButtonElement).disabled).toBeTrue();
+      await submit();
+      expect(submitter).not.toHaveBeenCalled();
+
+      reads[0](card('Sara Ali', '0101 234 5678'));
+      await settle();
+      await submit();
+      expect(submitter.calls.mostRecent().args[0].contacts).toEqual([{ kind: 'phone', value: '0101 234 5678' }]);
     });
   });
 

@@ -79,4 +79,20 @@ describe('reading a contact card (.vcf)', () => {
 
     expect(readContactCard(card).name).toBe('Dr. Sara Ali');
   });
+
+  it('takes the number out of a tel: link, without its extension', () => {
+    const card = [
+      'BEGIN:VCARD',
+      'VERSION:4.0',
+      'FN:Sara Ali',
+      'TEL;VALUE=uri;TYPE=cell:tel:+20-101-234-5678;ext=102',
+      'END:VCARD',
+    ].join('\r\n');
+
+    expect(readContactCard(card).tels).toEqual(['+20-101-234-5678']);
+  });
+
+  it('reads nothing outside a BEGIN:VCARD … END:VCARD block', () => {
+    expect(readContactCard('FN:Unrelated text\nEMAIL:record@example.org\n')).toEqual({ tels: [], emails: [] });
+  });
 });

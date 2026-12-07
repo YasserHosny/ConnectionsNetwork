@@ -81,9 +81,12 @@ const ARABIC_SCRIPT = /[؀-ۿ]/;
 /** A contact card is a few KB, or a few hundred with a photo; anything bigger is not one. */
 const MAX_CARD_BYTES = 5 * 1024 * 1024;
 
-/** The same number or email however it is spaced or cased: "0101 234-5678" is "01012345678". */
-const sameContact = (a: string, b: string): boolean => {
-  const plain = (value: string) => value.replace(/[\s().-]/g, '').toLowerCase();
+/**
+ * The same email in any case, or the same number however it is spaced: "0101 234-5678" is
+ * "01012345678". An email keeps its dots: sara.ali@ and saraali@ are two addresses.
+ */
+const sameContact = (email: boolean, a: string, b: string): boolean => {
+  const plain = (value: string) => (email ? value.trim() : value.replace(/[\s().-]/g, '')).toLowerCase();
   return plain(a) === plain(b);
 };
 
@@ -309,8 +312,10 @@ const nameRequired = (group: AbstractControl): ValidationErrors | null =>
           </button>
           <ng-container *ngTemplateOutlet="importContact" />
         </div>
-        @if (cardEmpty()) {
-          <p class="field-error" role="alert">{{ 'person.form.cardEmpty' | translate }}</p>
+        @if (cardProblem(); as problem) {
+          <p class="field-error" role="alert">
+            {{ (problem === 'unreadable' ? 'person.form.cardUnreadable' : 'person.form.cardEmpty') | translate }}
+          </p>
         }
       </fieldset>
 
@@ -508,7 +513,7 @@ const nameRequired = (group: AbstractControl): ValidationErrors | null =>
         </div>
       }
 
-      <button mat-flat-button type="submit" class="save" [disabled]="busy() || done() || locked()">
+      <button mat-flat-button type="submit" class="save" [disabled]="busy() || done() || locked() || readingCard()">
         {{ (busy() ? 'person.form.saving' : 'person.form.save') | translate }}
       </button>
     </form>
@@ -729,8 +734,12 @@ export class PersonFormComponent implements OnInit, AssistantFormHost {
   protected readonly contactValueLabel = CONTACT_VALUE_LABEL;
   protected readonly pickerSupported = isContactPickerSupported();
   private readonly cardFile = viewChild<ElementRef<HTMLInputElement>>('cardFile');
-  /** The chosen file held no name, number or email. */
-  protected readonly cardEmpty = signal(false);
+  /** The chosen file held no name, number or email, or could not be read. */
+  protected readonly cardProblem = signal<'empty' | 'unreadable' | null>(null);
+  /** A chosen card is being read: Save waits for it, so the save has what it held. */
+  protected readonly readingCard = signal(false);
+  /** Counts card choices, so a read that a newer choice overtook is dropped. */
+  private cardChoices = 0;
 
   protected readonly form = this.fb.group(
     {
@@ -932,11 +941,21 @@ export class PersonFormComponent implements OnInit, AssistantFormHost {
     const file = input.files?.[0];
     input.value = ''; // so choosing the same file again reads it again
     if (!file || this.locked()) return;
-    const card = file.size <= MAX_CARD_BYTES ? readContactCard(await file.text()) : null;
+    const choice = ++this.cardChoices;
+    this.readingCard.set(true);
+    let text: string | null;
+    try {
+      text = file.size <= MAX_CARD_BYTES ? await file.text() : '';
+    } catch {
+      text = null;
+    }
+    if (choice !== this.cardChoices) return;
+    this.readingCard.set(false);
+    this.cdr.markForCheck();
     if (this.locked()) return;
+    const card = text === null ? null : readContactCard(text);
     if (!card || (!card.name && !card.tels.length && !card.emails.length)) {
-      this.cardEmpty.set(true);
-      this.cdr.markForCheck();
+      this.cardProblem.set(card ? 'empty' : 'unreadable');
       return;
     }
     this.fillFromContact(card);
@@ -950,7 +969,7 @@ export class PersonFormComponent implements OnInit, AssistantFormHost {
     }
     contact.tels.forEach((tel) => this.addContactOnce('phone', tel));
     contact.emails.forEach((email) => this.addContactOnce('email', email));
-    this.cardEmpty.set(false);
+    this.cardProblem.set(null);
     this.moreOpen.set(true);
     this.cdr.markForCheck();
   }
@@ -967,7 +986,7 @@ export class PersonFormComponent implements OnInit, AssistantFormHost {
   }
 
   protected submit(): void {
-    if (this.busy() || this.done()) return;
+    if (this.busy() || this.done() || this.readingCard()) return;
     // Save is disabled while locked; a submit that still arrives (Enter) is the retry.
     if (this.locked()) {
       this.retry();
@@ -1176,7 +1195,9 @@ export class PersonFormComponent implements OnInit, AssistantFormHost {
   /** Adds a contact unless the form has it: a number under any number kind, written any way. */
   private addContactOnce(kind: ContactKind, value: string): void {
     const exists = this.contacts.controls.some(
-      (row) => (row.controls.kind.value === 'email') === (kind === 'email') && sameContact(row.controls.value.value, value),
+      (row) =>
+        (row.controls.kind.value === 'email') === (kind === 'email') &&
+        sameContact(kind === 'email', row.controls.value.value, value),
     );
     if (exists) return;
     const empty = this.contacts.controls.find((row) => row.controls.value.value.trim() === '');

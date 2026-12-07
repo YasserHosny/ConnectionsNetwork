@@ -50,15 +50,21 @@ function joinNameParts(value: string): string {
     .join(' ');
 }
 
+/** The number of a `tel:+20-101-234-5678;ext=102` link (vCard 4.0); its extension would dial as digits. */
+const telNumber = (value: string): string => (/^tel:/i.test(value) ? value.slice(4).split(';')[0] : value);
+
 /** Reads the first contact of a vCard file (as Contacts on iPhone and Android share it). */
 export function readContactCard(text: string): ContactCard {
   const card: ContactCard = { tels: [], emails: [] };
   let nameParts: string | undefined;
+  let inCard = false;
   // A line starting with a space or tab goes on from the line before it (folding).
   const lines = text.replace(/\r?\n[ \t]/g, '').split(/\r?\n/);
   for (let i = 0; i < lines.length; i++) {
     const prop = property(lines[i]);
     if (!prop) continue;
+    if (prop.name === 'BEGIN' && prop.value.trim().toUpperCase() === 'VCARD') inCard = true;
+    if (!inCard) continue;
     if (prop.name === 'END') break;
     let raw = prop.value;
     // A quoted-printable value ending in `=` goes on in the next line (a soft line break).
@@ -71,7 +77,7 @@ export function readContactCard(text: string): ContactCard {
     const value = unescape(decoded).trim();
     if (!value) continue;
     if (prop.name === 'FN') card.name ??= value;
-    else if (prop.name === 'TEL') card.tels.push(value);
+    else if (prop.name === 'TEL') card.tels.push(telNumber(value));
     else if (prop.name === 'EMAIL') card.emails.push(value);
   }
   const joined = !card.name && nameParts ? joinNameParts(nameParts) : '';

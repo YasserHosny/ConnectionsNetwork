@@ -55,7 +55,8 @@ order by f.prefix;
 A row with `move_to` set is the photos of a saved card that a failed Storage call left in pending
 (the API logs `card attach give-back failed` at error level). Do not delete them: in the Supabase
 dashboard (Storage, `person-cards`) move each file in that folder into the `move_to` folder,
-keeping its name. Every other folder it lists belongs to nothing: no card shows it and no scan can
+keeping its name. A give-back that failed part-way may have moved some already: move only the
+files missing from `move_to`. Every other folder it lists belongs to nothing: no card shows it and no scan can
 be saved from it. Delete those folders in the dashboard (open the network's folder, select the
 folder, Delete), then run the query again: it must return no rows. Never delete a folder the query
 did not list, and never delete through SQL on `storage.objects` (that removes the row and leaves

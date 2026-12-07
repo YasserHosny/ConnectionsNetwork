@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import datetime
@@ -666,6 +667,46 @@ def test_a_discard_that_meets_a_saved_card_deletes_nothing(
     assert storage.deleted == []
     assert in_card_folder(storage, prefix) == {f"{prefix}/{side}.jpg" for side in SIDES}
     assert not any("/pending/" in k for k in storage.objects)
+
+
+def test_a_discard_waits_for_a_commit_still_open_on_the_server(
+    conn: psycopg.Connection[Any],
+    network: NetworkFixture,
+    person: UUID,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The lost COMMIT has not finished when the discard checks for a card: the check waits for
+    it (the row lock), then finds the card and deletes nothing."""
+    storage = FakeStorage()
+    upload_id = pending_upload(conn, network, storage)
+    failing_step_3(monkeypatch)
+    landing = psycopg.connect(DSN)
+    landed: dict[str, str] = {}
+
+    def release(tx: psycopg.Connection[Any], upload: UUID, prefix: str) -> bool:
+        _, card_folder = claim(conn, upload)
+        landed["prefix"] = str(card_folder)
+        landing.execute(
+            "insert into person_card (network_id, person_id, upload_prefix, has_back,"
+            " created_by_person_id, card_upload_id) values (%s, %s, %s, true, %s, %s)",
+            (network.network_id, person, card_folder, network.admin_person_id, upload),
+        )
+        landing.execute("delete from card_upload where id = %s", (upload,))
+        threading.Timer(0.5, landing.commit).start()  # still open when the discard checks
+        raise psycopg.OperationalError("server closed the connection unexpectedly")
+
+    monkeypatch.setattr(card_service, "release_upload", release)
+    client = client_for(network.admin_claims, storage)
+
+    try:
+        with pytest.raises(psycopg.OperationalError):
+            attach(client, person, upload_id)
+    finally:
+        landing.close()
+
+    prefix = landed["prefix"]
+    assert storage.deleted == []
+    assert in_card_folder(storage, prefix) == {f"{prefix}/{side}.jpg" for side in SIDES}
 
 
 def test_a_discard_that_cannot_check_for_a_card_deletes_nothing(

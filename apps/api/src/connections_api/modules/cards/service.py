@@ -259,6 +259,9 @@ def _discard_claimed(
     claimed row)."""
     try:
         with db.user_tx(admin.claims) as conn:
+            # Wait for a lost COMMIT still open on the server (it holds this row's lock), as the
+            # release does, so the read below sees its card.
+            conn.execute("select 1 from public.card_upload where id = %s for update", (upload.id,))
             saved_prefix = _saved_card_prefix(conn, upload.id)
     except psycopg.Error as exc:
         logger.warning(

@@ -29,6 +29,7 @@ from connections_api.modules.assistant.schemas import (
     GatewayStatus,
     GatewayTranscript,
 )
+from connections_api.shared.logging import redact
 from connections_api.shared.storage import StorageError
 
 ADMIN = AdminContext(network_id=uuid4(), person_id=uuid4(), claims={})
@@ -1165,7 +1166,8 @@ def test_card_draft_logs_one_line_with_ids_and_sizes_never_text_or_images(
     assert r.status_code == 200
     assert_log_line(caplog, status=200, code="ok")
     record = next(r for r in caplog.records if r.name.endswith("assistant.router"))
-    assert record.__dict__["card_upload_id"] == r.json()["card_upload_id"]
+    # Redaction masks a run of 8+ digits, which a random UUID sometimes has.
+    assert record.__dict__["card_upload_id"] == redact(r.json()["card_upload_id"])
     assert record.__dict__["mode"] == "add"
     assert record.__dict__["front_bytes"] == len(front)
     assert record.__dict__["back_bytes"] == len(JPEG + b"back")

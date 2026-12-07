@@ -56,6 +56,7 @@ class CardStorage:
 
     def put(self, key: str, data: bytes, content_type: str) -> None:
         """Store an object, replacing one already at the key."""
+        _check_key("put", key)
         self._send(
             "put",
             "POST",
@@ -66,6 +67,7 @@ class CardStorage:
 
     def get(self, key: str) -> bytes | None:
         """The object's bytes, or None when there is no object at the key."""
+        _check_key("get", key)
         response = self._send(
             "get",
             "GET",
@@ -75,6 +77,8 @@ class CardStorage:
         return None if response is None else response.content
 
     def move(self, src: str, dst: str) -> None:
+        _check_key("move", src)
+        _check_key("move", dst)
         self._send(
             "move",
             "POST",
@@ -83,8 +87,17 @@ class CardStorage:
         )
 
     def delete_prefix(self, prefix: str) -> None:
-        """Delete every object whose key starts with `prefix` (a folder), at any depth."""
-        keys = self._list_all(prefix.strip("/"), 0)
+        """Delete everything under the folder `prefix`, at any depth.
+
+        `prefix` names a folder (`{network_id}/{person_id}/{card_id}`; a trailing "/" is fine),
+        never part of a name, and never empty: that would be the whole bucket. Storage matches
+        the list prefix with SQL LIKE, so "%" and "_" are refused too.
+        """
+        folder = prefix.removesuffix("/")
+        _check_key("delete", folder)
+        if "%" in folder or "_" in folder:
+            raise StorageError("delete", "invalid prefix")
+        keys = self._list_all(folder, 0)
         # Chunked so one request never carries an unbounded body.
         for start in range(0, len(keys), _PAGE_SIZE):
             self._send(
@@ -153,6 +166,16 @@ class CardStorage:
             "card storage %s refused", operation, extra={"storage_status": response.status_code}
         )
         raise StorageError(operation, f"status {response.status_code}") from None
+
+
+def _check_key(operation: str, key: str) -> None:
+    """Refuse a key that httpx or Storage would read as another path: it would leave the bucket
+    route while still carrying the service-role key. Keys are built from ids, so none of these
+    is legitimate."""
+    if not key or any(segment in ("", ".", "..") for segment in key.split("/")):
+        raise StorageError(operation, "invalid key")
+    if "\\" in key or any(ord(char) < 32 for char in key):
+        raise StorageError(operation, "invalid key")
 
 
 def _path(key: str) -> str:

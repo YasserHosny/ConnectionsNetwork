@@ -238,3 +238,81 @@ def test_get_storage_uses_the_configured_url_key_and_bucket(
     assert storage._bucket == "other-bucket"
     assert storage._client.headers["authorization"] == f"Bearer {KEY}"
     assert "storage/v1" in str(storage._client.base_url)
+
+
+def test_delete_prefix_pages_through_a_full_page_and_chunks_the_delete() -> None:
+    first = [{"name": f"f{i:03}.jpg", "id": f"id{i}"} for i in range(100)]
+    second = [{"name": f"g{i:03}.jpg", "id": f"gid{i}"} for i in range(7)]
+    pages = {0: first, 100: second}
+    offsets: list[int] = []
+    delete_sizes: list[int] = []
+    deleted: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        if request.method == "DELETE":
+            delete_sizes.append(len(body["prefixes"]))
+            deleted.extend(body["prefixes"])
+            return httpx.Response(200, json=[])
+        offsets.append(body["offset"])
+        return httpx.Response(200, json=pages.get(body["offset"], []))
+
+    storage_for(handler).delete_prefix("net-1/pending/u-1")
+
+    assert offsets == [0, 100]
+    assert delete_sizes == [100, 7]
+    assert len(deleted) == 107
+    assert deleted[0] == "net-1/pending/u-1/f000.jpg"
+    assert deleted[-1] == "net-1/pending/u-1/g006.jpg"
+
+
+BAD_KEYS = [
+    "",
+    "/abs/x.jpg",
+    "net//x.jpg",
+    "net/x.jpg/",
+    "net/./x.jpg",
+    "net/../x.jpg",
+    "net/../../../rest/v1/people",
+    "..",
+    ".",
+]
+
+
+def no_request(request: httpx.Request) -> httpx.Response:
+    raise AssertionError(f"a request was sent: {request.url}")
+
+
+@pytest.mark.parametrize("bad", BAD_KEYS)
+def test_a_bad_object_key_is_refused_before_any_request(bad: str) -> None:
+    storage = storage_for(no_request)
+
+    with pytest.raises(StorageError):
+        storage.put(bad, b"x", "image/jpeg")
+    with pytest.raises(StorageError):
+        storage.get(bad)
+    with pytest.raises(StorageError):
+        storage.move(bad, OBJECT)
+    with pytest.raises(StorageError):
+        storage.move(OBJECT, bad)
+
+
+@pytest.mark.parametrize(
+    "bad",
+    ["", "/", "//", "/net-1", "net//p", "net/../p", "net/./p", "..", "net/p%", "net/p_1", "net/%"],
+)
+def test_a_bad_delete_prefix_is_refused_before_any_request(bad: str) -> None:
+    with pytest.raises(StorageError):
+        storage_for(no_request).delete_prefix(bad)
+
+
+def test_a_trailing_slash_on_a_delete_prefix_is_fine() -> None:
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json=[])
+
+    storage_for(handler).delete_prefix("net-1/person-1/")
+
+    assert json.loads(seen[0].content)["prefix"] == "net-1/person-1"

@@ -591,9 +591,9 @@ def test_doing_nothing_scores_nothing_on_the_committed_cases(committed: TrialCas
         assert g.invented == [] and g.overwritten == [], c.id
         totals["fields"] += g.fields_total
         totals["required"] += g.required_total
-    # 52 positive field items (51 values/contains + case 4's declined); 17 required items
-    # (the name in 11 cases, strength in 6).
-    assert totals == {"fields": 52, "required": 17}
+    # 55 positive field items (54 values/contains + case 4's declined); 20 required items
+    # (the name in 13 cases, strength in 7).
+    assert totals == {"fields": 55, "required": 20}
 
 
 @pytest.mark.parametrize("label", ["ملابس", "الملابس"])

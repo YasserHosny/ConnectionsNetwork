@@ -44,10 +44,11 @@ def case(
 
 def test_committed_cases_load_and_match_the_spec_count(committed: TrialCases) -> None:
     # The spec's 17, then 18-20: spoken emails as the browser hears them (2026-12-06), then 21:
-    # a card only, the Just met strength.
-    assert len(committed.cases) == 21
+    # a card only, the Just met strength; 22-23: a secondhand contact and a single meeting with a
+    # card, neither of which is Just met (2026-12-07).
+    assert len(committed.cases) == 23
     assert [x.say for x in committed.cases][0].startswith("ضيف أحمد سمير")
-    assert [x.id for x in committed.cases] == [str(n) for n in range(1, 22)]
+    assert [x.id for x in committed.cases] == [str(n) for n in range(1, 24)]
 
 
 def test_spoken_email_cases_quote_only_a_guessed_spelling(committed: TrialCases) -> None:
@@ -65,6 +66,27 @@ def test_case_21_a_card_only_is_just_met_and_asks_nothing(committed: TrialCases)
     assert case21.expect["strength"].values == ("just_met",)
     assert not case21.expect["strength"].or_ask  # it is said outright, not left to a question
     assert case21.reply_asks == []
+
+
+def test_case_22_a_secondhand_contact_leaves_strength_unset_and_asks_it(
+    committed: TrialCases,
+) -> None:
+    case22 = {c.id: c for c in committed.cases}["22"]
+    assert case22.say == "زميلي إداني رقم سارة، وهي مش هتعرفني."
+    assert case22.expect["nameAr"].values == ("سارة",)
+    assert case22.expect["strength"].kind == "empty"
+    assert case22.expect["contacts"].kind == "empty"  # no number was said
+    assert case22.reply_asks == ["strength"]
+
+
+def test_case_23_one_meeting_with_a_card_is_weak(committed: TrialCases) -> None:
+    case23 = {c.id: c for c in committed.cases}["23"]
+    assert case23.say == "قابلته مرة واحدة في مؤتمر وادّاني الكارت، اسمه طارق."
+    assert case23.expect["nameAr"].values == ("طارق",)
+    assert case23.expect["strength"].values == ("weak",)
+    assert not case23.expect["strength"].or_ask
+    assert case23.expect["connectionNote"].kind == "any"
+    assert case23.reply_asks == []
 
 
 def test_the_vocabulary_is_the_spec_list_with_no_aliases(committed: TrialCases) -> None:

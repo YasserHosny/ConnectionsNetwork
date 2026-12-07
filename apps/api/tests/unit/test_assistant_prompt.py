@@ -115,6 +115,36 @@ def test_system_prompt_strength_rule_covers_just_met() -> None:
     assert "just_met" not in never_invent
 
 
+# Rule 2 as it stood when its wording was measured (2026-12-06). Any note added to it made the
+# model drop stated values elsewhere, so it is pinned byte for byte.
+RULE_2 = (
+    " This rule comes before every other. Every value must come from what the admin said. Do not"
+    " add a skill, an industry, a seniority, an availableFor value, a country, a contact or a note"
+    " that was not stated. A choice or list value is set only by the statements that its"
+    " definition above or the rules below name, never from what is typical for a job, a trade or"
+    " a company. When you are not sure, leave the field alone. You may ask about a required or"
+    " important field instead.\n"
+)
+
+
+def test_system_prompt_rule_2_is_unchanged() -> None:
+    assert SYSTEM_PROMPT.split("2. Never invent.")[1].split("3. Names:")[0] == RULE_2
+
+
+def test_system_prompt_just_met_needs_a_meeting_or_a_card_and_a_secondhand_contact_is_unset() -> (
+    None
+):
+    rule = SYSTEM_PROMPT.split("4. Strength:")[1].split("5. Skills:")[0]
+    # just_met: the admin met them or got their card from them, and they may not know the admin.
+    assert "met the person or got their card from them" in rule
+    assert "may not know who the admin is" in rule
+    # Details passed on by someone else, never met and no card: no strength from that alone.
+    assert "someone else passed on" in rule
+    assert "leave strength unset" in rule
+    assert "A single meeting stays weak." in rule
+    assert "weak for a slight one" in rule
+
+
 def test_system_prompt_asks_strength_with_four_choices() -> None:
     assert "offer the four choices" in SYSTEM_PROMPT
 

@@ -17,7 +17,7 @@ import type {
   SocialLinkOut,
   Strength,
 } from '@connections/domain-types';
-import { distinctUntilChanged, map } from 'rxjs';
+import { catchError, distinctUntilChanged, map, of } from 'rxjs';
 
 import { ApiClient, toApiError } from '../../core/api.client';
 import { AuthService } from '../../core/auth.service';
@@ -28,6 +28,7 @@ import { ConfirmDialog, type ConfirmDialogData } from '../../layout/confirm.dial
 import { ConnectDialog, type ConnectDialogData } from '../review/connect.dialog';
 import { PathLineComponent } from '../search/path-line.component';
 import { webHref } from './social-links';
+import { AssistantService } from './assistant/assistant.service';
 import { CardViewerDialog, type CardViewerDialogData } from './cards/card-viewer.dialog';
 import { CardsService } from './cards/cards.service';
 import { ContactListComponent } from './contact-list.component';
@@ -60,7 +61,8 @@ const PATH_COUNT = 4;
  *
  * The newest scanned business card shows as a thumbnail beside the contact details (admins only,
  * like the API); it opens the card viewer. "Scan card" goes to Edit person with only the card
- * controls. Cards that cannot be listed leave the page as it is, without a card area.
+ * controls, offered only while the assistant is available. Cards that cannot be listed leave the
+ * page as it is, without a card area.
  */
 @Component({
   selector: 'app-person-page',
@@ -98,8 +100,8 @@ const PATH_COUNT = 4;
             </p>
           }
           <!-- After a quick add, or a save on Edit person, that scanned a card it could not attach. -->
-          @if (cardAttachFailed()) {
-            <p class="card-attach-failed" role="alert">{{ 'person.assistant.scan.attachFailed' | translate }}</p>
+          @if (cardAttachFailedKey(); as key) {
+            <p class="card-attach-failed" role="alert">{{ key | translate }}</p>
           }
           <header class="header">
             <h1 dir="auto">{{ p.display_name }}</h1>
@@ -118,9 +120,11 @@ const PATH_COUNT = 4;
             <a mat-stroked-button class="edit" [routerLink]="['/people', p.id, 'edit']">
               {{ 'person.view.edit' | translate }}
             </a>
-            <a mat-stroked-button class="scan-card" [routerLink]="['/people', p.id, 'edit']" [queryParams]="{ scan: 1 }">
-              {{ 'person.cards.scan' | translate }}
-            </a>
+            @if (scanAvailable()) {
+              <a mat-stroked-button class="scan-card" [routerLink]="['/people', p.id, 'edit']" [queryParams]="{ scan: 1 }">
+                {{ 'person.cards.scan' | translate }}
+              </a>
+            }
             <button mat-stroked-button type="button" class="confirm" [disabled]="busy()" (click)="confirm()">
               {{ (busy() === 'confirm' ? 'person.view.confirming' : 'person.view.confirm') | translate }}
             </button>
@@ -180,18 +184,20 @@ const PATH_COUNT = 4;
               @if (cards()[0]; as card) {
                 <div class="cards">
                   <h2>{{ 'person.cards.title' | translate }}</h2>
+                  <!-- Named for what it does; while there is no picture, its state is its description. -->
                   <button
                     type="button"
                     class="card-thumb"
                     [attr.aria-label]="'person.cards.open' | translate"
+                    [attr.aria-describedby]="thumb() ? null : 'card-thumb-status'"
                     (click)="openCards()"
                   >
                     @if (thumb(); as src) {
                       <img [src]="src" [alt]="'person.cards.thumbAlt' | translate" />
                     } @else if (thumb() === null) {
-                      <span class="card-unavailable">{{ 'person.cards.unavailable' | translate }}</span>
+                      <span id="card-thumb-status" class="card-unavailable">{{ 'person.cards.unavailable' | translate }}</span>
                     } @else {
-                      <span class="card-loading">{{ 'common.loading' | translate }}</span>
+                      <span id="card-thumb-status" class="card-loading">{{ 'common.loading' | translate }}</span>
                     }
                   </button>
                 </div>
@@ -514,6 +520,8 @@ export class PersonPage {
   private readonly auth = inject(AuthService);
   private readonly locale = inject(LocaleService);
   private readonly cardsService = inject(CardsService);
+  /** "Scan card" leads to the assistant's card controls: offered only while they can be used. */
+  protected readonly scanAvailable = signal(false);
 
   protected readonly id = signal('');
   protected readonly state = signal<LoadState>('loading');
@@ -550,14 +558,21 @@ export class PersonPage {
   });
 
   protected readonly justAdded = signal(false);
-  /** A quick add or an edit saved the person but could not attach a card it scanned. */
-  protected readonly cardAttachFailed = signal(false);
+  /** A quick add or an edit saved the person but could not attach a card it scanned: what to say. */
+  protected readonly cardAttachFailedKey = signal<string | null>(null);
   /** The person's scanned cards, newest first; none until listed (or when listing fails). */
   protected readonly cards = signal<CardOut[]>([]);
   /** The newest card's thumbnail: a `data:` URL, null when it is gone, undefined while loading. */
   protected readonly thumb = signal<string | null | undefined>(undefined);
 
   constructor() {
+    inject(AssistantService)
+      .status()
+      .pipe(
+        catchError(() => of(null)),
+        takeUntilDestroyed(),
+      )
+      .subscribe((status) => this.scanAvailable.set(status?.available === true));
     inject(ActivatedRoute)
       .paramMap.pipe(
         map((params) => params.get('id') ?? ''),
@@ -569,7 +584,13 @@ export class PersonPage {
         // Arrived from a quick add: offer the next one (not after a reload, or opening it later).
         const state = this.router.currentNavigation()?.extras.state;
         this.justAdded.set(state?.['justAdded'] === true);
-        this.cardAttachFailed.set(state?.['cardAttachFailed'] === true);
+        this.cardAttachFailedKey.set(
+          state?.['cardAttachFailedAfterEdit'] === true
+            ? 'person.edit.attachFailed'
+            : state?.['cardAttachFailed'] === true
+              ? 'person.assistant.scan.attachFailed'
+              : null,
+        );
         this.load();
       });
   }

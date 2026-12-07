@@ -95,23 +95,35 @@ const ALWAYS_SHOWN: ReadonlySet<AssistantField> = new Set(['nameAr', 'nameLatin'
 /** Fields that describe the connection to `connectTo`, not the person: an answer about another target misses. */
 const CONNECTION_FIELDS: ReadonlySet<AssistantField> = new Set(['strength', 'connectionNote']);
 
+/** Spaces and letter case do not count ("010 1234" is "0101234", "Sara@X.com" is "sara@x.com"). */
+const looseText = (text: string): string => text.replace(/\s+/g, '').toLowerCase();
+/**
+ * A link as typed, apart from surrounding spaces and the case of its scheme and host: the path is
+ * the person's handle, and `/@Omar` and `/@omar` may be two accounts.
+ */
+const linkText = (url: string): string =>
+  url.trim().replace(/^([a-z][a-z\d+.-]*:\/\/)?([^/?#]*)/i, (head) => head.toLowerCase());
+
+/** One part of what tells two list items apart: the property, and how to compare it. */
+type IdentityPart = readonly [string, (text: string) => string];
+
 /**
  * The lists update mode adds to, and what tells two of their items apart: contacts by kind and
- * value, social links by kind and url, skills and industries by label. Spaces and letter case do
- * not count ("010 1234" is "0101234"). An item whose last part is empty is a blank row.
+ * value, social links by kind and url, skills and industries by label. The last part of each is
+ * the one a blank row leaves empty.
  */
 const LIST_IDENTITY = {
-  contacts: ['kind', 'value'],
-  socialLinks: ['kind', 'url'],
-  skills: ['label'],
-  industries: ['label'],
-} as const satisfies Partial<Record<keyof PersonFormValue, readonly string[]>>;
+  contacts: [['kind', looseText], ['value', looseText]],
+  socialLinks: [['kind', looseText], ['url', linkText]],
+  skills: [['label', looseText]],
+  industries: [['label', looseText]],
+} as const satisfies Partial<Record<keyof PersonFormValue, readonly IdentityPart[]>>;
 type ListField = keyof typeof LIST_IDENTITY;
 type ListItem = Readonly<Record<string, unknown>>;
 const isListField = (field: string): field is ListField => field in LIST_IDENTITY;
-const identityPart = (item: ListItem, part: string): string => {
-  const value = item[part];
-  return typeof value === 'string' ? value.replace(/\s+/g, '').toLowerCase() : '';
+const identityPart = (item: ListItem, [name, normalise]: IdentityPart): string => {
+  const value = item[name];
+  return typeof value === 'string' ? normalise(value) : '';
 };
 
 /**
@@ -119,7 +131,7 @@ const identityPart = (item: ListItem, part: string): string => {
  * is ever removed. With nothing new it is `current` itself (blank rows too), so it is not marked.
  */
 function unionList(field: ListField, current: readonly ListItem[], given: readonly ListItem[]): readonly ListItem[] {
-  const parts: readonly string[] = LIST_IDENTITY[field];
+  const parts: readonly IdentityPart[] = LIST_IDENTITY[field];
   const key = (item: ListItem) => parts.map((part) => identityPart(item, part)).join('\u0000');
   const blank = (item: ListItem) => identityPart(item, parts[parts.length - 1]) === '';
   const seen = new Set(current.filter((item) => !blank(item)).map(key));

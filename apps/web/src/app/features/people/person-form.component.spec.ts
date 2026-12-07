@@ -1298,6 +1298,26 @@ describe('PersonFormComponent', () => {
         expect(marked()).toEqual([]);
       });
 
+      it('tells links apart by their exact path: only the scheme and host ignore case', () => {
+        create({
+          mode: 'edit',
+          draftKey: 'edit-person:p-7',
+          initial: { ...EXISTING, socialLinks: [{ kind: 'instagram', url: 'https://instagram.com/Omar' }] },
+        });
+
+        update({
+          socialLinks: [
+            { kind: 'instagram', url: ' HTTPS://Instagram.com/Omar ' },
+            { kind: 'instagram', url: 'https://instagram.com/omar' },
+          ],
+        });
+
+        expect(form().assistantValue().socialLinks).toEqual([
+          { kind: 'instagram', url: 'https://instagram.com/Omar' },
+          { kind: 'instagram', url: 'https://instagram.com/omar' },
+        ]);
+      });
+
       it('fills an empty field', () => {
         create({ mode: 'edit', draftKey: 'edit-person:p-7', initial: EXISTING });
 

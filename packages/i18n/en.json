@@ -210,7 +210,9 @@
       "intro": "These people already have a number, email or link you typed. Open them to check, or press Save again to add this person anyway."
     },
     "edit": {
-      "loadFailed": "Could not load this person."
+      "loadFailed": "Could not load this person.",
+      "attachFailed": "Your changes were saved, but the card wasn't attached. Try scanning it again.",
+      "attaching": "Attaching the card…"
     },
     "stale": "Not confirmed for over a year",
     "lastConfirmed": "Last confirmed {{when}}",

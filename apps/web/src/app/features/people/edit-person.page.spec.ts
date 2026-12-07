@@ -4,7 +4,7 @@ import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { ActivatedRoute, Router, convertToParamMap, provideRouter } from '@angular/router';
 import { provideTranslateService } from '@ngx-translate/core';
 import type { PersonInput, PersonOut } from '@connections/domain-types';
-import { type Observable, of } from 'rxjs';
+import { type Observable, of, throwError } from 'rxjs';
 
 import { AuthService } from '../../core/auth.service';
 import { DraftStore } from '../../core/draft.store';
@@ -210,6 +210,9 @@ describe('EditPersonPage', () => {
       expect(first.request.method).toBe('POST');
       expect(first.request.body).toEqual({ upload_id: 'up-1' });
       expect(navigate).not.toHaveBeenCalled();
+      const attaching = el().querySelector('.attaching') as HTMLElement;
+      expect(attaching.getAttribute('aria-live')).toBe('polite');
+      expect(attaching.textContent).toContain('Attaching the card…');
       first.flush({ id: 'c-1', scanned_at: '2026-12-07T10:00:00Z', has_back: false });
       await settle();
       const second = http.expectOne('/api/v1/people/p-7/cards');
@@ -231,7 +234,29 @@ describe('EditPersonPage', () => {
       http.expectOne('/api/v1/people/p-7/cards').error(new ProgressEvent('error'));
       await settle();
 
-      expect(navigate).toHaveBeenCalledOnceWith('/people/p-7', { state: { cardAttachFailed: true } });
+      expect(navigate).toHaveBeenCalledOnceWith('/people/p-7', { state: { cardAttachFailedAfterEdit: true } });
+    });
+
+    it('says card scanning is not available when the assistant is not', async () => {
+      assistant.status.and.returnValue(of({ available: false, reason: 'not_configured' }));
+      await openScan();
+
+      expect(el().querySelector('app-assistant-panel .assistant')).toBeNull();
+      expect(el().querySelector('.scan-unavailable')?.textContent).toContain("Card scanning isn't available right now.");
+      expect(el().querySelector('form')).not.toBeNull();
+    });
+
+    it('says so too when the status cannot be loaded', async () => {
+      assistant.status.and.returnValue(throwError(() => new Error('down')));
+      await openScan();
+
+      expect(el().querySelector('.scan-unavailable')).not.toBeNull();
+    });
+
+    it('says nothing about scanning when it is available', async () => {
+      await openScan();
+
+      expect(el().querySelector('.scan-unavailable')).toBeNull();
     });
 
     it('saving without a scan attaches nothing', async () => {

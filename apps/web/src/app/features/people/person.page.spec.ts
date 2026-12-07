@@ -11,6 +11,8 @@ import { type Observable, of, throwError } from 'rxjs';
 import { AuthService } from '../../core/auth.service';
 import { LocaleService } from '../../core/locale.service';
 import { ADMIN_PERSON_ID, fakeAuthService, fakeSession, loadCatalogues } from '../../testing/test-helpers';
+import type { AssistantStatus } from './assistant/assistant.model';
+import { AssistantService } from './assistant/assistant.service';
 import { CardsService } from './cards/cards.service';
 import { PersonPage } from './person.page';
 
@@ -59,6 +61,7 @@ describe('PersonPage', () => {
   let http: HttpTestingController;
   let router: Router;
   let cards: { list: jasmine.Spy; image: jasmine.Spy; attach: jasmine.Spy };
+  let assistantStatus: jasmine.Spy<() => Observable<AssistantStatus>>;
 
   const el = () => harness.routeNativeElement as HTMLElement;
   const fixture = () => harness.fixture as ComponentFixture<unknown>;
@@ -106,6 +109,9 @@ describe('PersonPage', () => {
         ),
       attach: jasmine.createSpy('attach'),
     };
+    assistantStatus = jasmine
+      .createSpy<() => Observable<AssistantStatus>>('status')
+      .and.returnValue(of({ available: true, reason: null }));
     TestBed.configureTestingModule({
       providers: [
         provideRouter([{ path: 'people/:id', component: PersonPage }, { path: 'search', children: [] }]),
@@ -115,6 +121,7 @@ describe('PersonPage', () => {
         provideTranslateService(),
         { provide: AuthService, useValue: fakeAuthService(fakeSession('aal2')) },
         { provide: CardsService, useValue: cards },
+        { provide: AssistantService, useValue: { status: assistantStatus } },
       ],
     });
     loadCatalogues();
@@ -506,7 +513,8 @@ describe('PersonPage', () => {
       const img = thumbButton()?.querySelector('img') as HTMLImageElement;
       expect(img.getAttribute('src')).toBe(dataUrl('card-new', 'thumb'));
       expect(img.getAttribute('alt')).toBeTruthy();
-      expect(thumbButton()?.getAttribute('aria-label')).toBeTruthy();
+      expect(thumbButton()?.getAttribute('aria-label')).toBe('Show the card');
+      expect(thumbButton()?.hasAttribute('aria-describedby')).toBeFalse();
       // Beside the contacts, in the profile.
       expect(el().querySelector('.profile')?.contains(cardArea())).toBeTrue();
     });
@@ -535,6 +543,9 @@ describe('PersonPage', () => {
 
       expect(thumbButton()?.querySelector('img')).toBeNull();
       expect(cardArea()?.textContent).toContain('Image unavailable');
+      // Its name says what it does; the state is still read out, as its description.
+      const status = document.getElementById(thumbButton()!.getAttribute('aria-describedby')!);
+      expect(status?.textContent).toContain('Image unavailable');
     });
 
     it('opens the viewer with the front, the back and the older cards', async () => {
@@ -562,7 +573,21 @@ describe('PersonPage', () => {
       expect(link.textContent).toContain('Scan card');
     });
 
-    it('says when a card scanned on Edit person could not be attached', async () => {
+    it('offers no "Scan card" when the assistant is not available, or its status fails', async () => {
+      assistantStatus.and.returnValue(of({ available: false, reason: 'not_configured' }));
+      await open();
+      expect(el().querySelector('a.scan-card')).toBeNull();
+      expect(el().querySelector('a.edit')).not.toBeNull();
+    });
+
+    it('offers no "Scan card" when the assistant status cannot be loaded', async () => {
+      assistantStatus.and.returnValue(throwError(() => new Error('down')));
+      await open();
+
+      expect(el().querySelector('a.scan-card')).toBeNull();
+    });
+
+    it('says when a scanned card could not be attached, without the quick-add banner', async () => {
       const navigated = router.navigateByUrl('/people/p-7', { state: { cardAttachFailed: true } });
       (await until(() => http.match('/api/v1/people/p-7')[0])).flush(PERSON);
       http.expectOne('/api/v1/people/p-7/paths?k=4').flush(PATHS);
@@ -572,6 +597,18 @@ describe('PersonPage', () => {
       expect(el().querySelector('.just-added')).toBeNull();
       const notice = el().querySelector('.card-attach-failed') as HTMLElement;
       expect(notice.getAttribute('role')).toBe('alert');
+    });
+
+    it('says, in edit words, when a card scanned on Edit person could not be attached', async () => {
+      const navigated = router.navigateByUrl('/people/p-7', { state: { cardAttachFailedAfterEdit: true } });
+      (await until(() => http.match('/api/v1/people/p-7')[0])).flush(PERSON);
+      http.expectOne('/api/v1/people/p-7/paths?k=4').flush(PATHS);
+      await navigated;
+      await settle();
+
+      const notice = el().querySelector('.card-attach-failed') as HTMLElement;
+      expect(notice.getAttribute('role')).toBe('alert');
+      expect(notice.textContent).toContain("Your changes were saved, but the card wasn't attached. Try scanning it again.");
     });
 
     it('loads the next person\'s cards when you follow a connection', async () => {

@@ -27,9 +27,11 @@ from connections_api.modules.assistant.card_uploads import (
     PendingUpload,
     Side,
     claim_upload,
+    delete_uploads,
+    finish_upload,
     pending_key,
     pending_prefix,
-    restore_upload,
+    release_upload,
 )
 from connections_api.modules.cards.schemas import CardOut
 from connections_api.shared.storage import CardStorage, StorageError
@@ -77,61 +79,98 @@ def attach_card(
 ) -> CardOut:
     """Move a pending upload's objects to a new card of the person, then insert its row.
 
-    1. One transaction checks the person and claims the upload (deletes its row): a second Save
-       of the same upload finds nothing (404 `card_upload_not_found`), as does an expired one.
-    2. Each object is moved from the pending prefix to the card's prefix.
-    3. A second transaction inserts the `person_card` row.
+    1. One transaction checks the person and claims the upload: its row is marked with the card
+       folder (`card_prefix`) the objects are moving to. An unknown, expired or already claimed
+       upload is 404 `card_upload_not_found`, except a repeated Save of an upload this person's
+       card was already saved from, which answers with that card.
+    2. Each object is moved from the pending prefix to the card folder.
+    3. One transaction deletes the claimed row and inserts the `person_card` row.
 
-    The row is inserted only after every object is in place, so no card ever names a missing
-    object. A failed move moves the objects already moved back and restores the upload's row
-    (503 `cards_unavailable`; Save can be retried). If moving back fails too, the upload is
-    discarded: both prefixes are deleted and the row stays gone (the admin scans again). A
-    failed insert deletes the moved objects; a person deleted meanwhile answers 404.
+    The card row exists only once every object is in place, so no card names a missing object;
+    while the objects move, the claimed row names their folder, so a Save the API never finishes
+    is swept with its card folder after 24 hours. Any failure after the claim moves the objects
+    back (including one whose move reported a failure but may have happened) and releases the
+    claim (Save can be retried); if that fails too, both folders are deleted (the admin scans
+    again). A failed move answers 503 `cards_unavailable`; a person deleted meanwhile 404.
     """
-    with db.user_tx(admin.claims) as conn:
-        _require_person(conn, person_id)
-        upload = claim_upload(conn, upload_id)
-        if upload is None:
-            raise CardUploadNotFoundError()
-
     card_id = uuid4()
     prefix = card_prefix(admin.network_id, person_id, card_id)
+    with db.user_tx(admin.claims) as conn:
+        _require_person(conn, person_id)
+        upload = claim_upload(conn, upload_id, prefix)
+        if upload is None:
+            existing = _card_saved_from(conn, person_id, upload_id)
+            if existing is not None:
+                return existing
+            raise CardUploadNotFoundError()
+    logger.info(
+        "card attach claimed", extra={"card_upload_id": str(upload_id), "card_prefix": prefix}
+    )
+
     _move_in(admin, storage, upload, prefix)
 
     try:
         with db.user_tx(admin.claims) as conn:
+            if not finish_upload(conn, upload_id, prefix):
+                raise _UploadSwept()
             row = conn.execute(
-                "insert into public.person_card"
-                " (id, network_id, person_id, upload_prefix, has_back, created_by_person_id)"
-                " values (%s, %s, %s, %s, %s, %s) returning id, scanned_at, has_back",
-                (card_id, admin.network_id, person_id, prefix, upload.has_back, admin.person_id),
+                "insert into public.person_card (id, network_id, person_id, upload_prefix,"
+                "                                has_back, created_by_person_id, card_upload_id)"
+                " values (%s, %s, %s, %s, %s, %s, %s) returning id, scanned_at, has_back",
+                (
+                    card_id,
+                    admin.network_id,
+                    person_id,
+                    prefix,
+                    upload.has_back,
+                    admin.person_id,
+                    upload_id,
+                ),
             ).fetchone()
+    except _UploadSwept:
+        _delete_quietly(storage, prefix, card_upload_id=upload_id)
+        raise CardUploadNotFoundError() from None
     except psycopg.Error as exc:
-        _delete_quietly(storage, prefix, card_id=card_id)
+        logger.warning(
+            "card attach insert failed: %s",
+            type(exc).__name__,
+            extra={"card_upload_id": str(upload_id)},
+        )
+        _undo_moves(admin, storage, upload, prefix, list(upload.sides))
         if isinstance(exc, errors.ForeignKeyViolation):
             raise NotFoundError() from None
         raise
     assert row is not None
-    logger.info(
-        "card attached",
-        extra={"card_id": str(card_id), "card_upload_id": str(upload_id)},
-    )
+    logger.info("card attached", extra={"card_id": str(card_id), "card_upload_id": str(upload_id)})
     return CardOut(id=row[0], scanned_at=row[1], has_back=row[2])
+
+
+class _UploadSwept(Exception):
+    """The claimed row was gone at the final step: roll back, insert no card."""
+
+
+def _card_saved_from(conn: Conn, person_id: UUID, upload_id: UUID) -> CardOut | None:
+    row = conn.execute(
+        "select id, scanned_at, has_back from public.person_card"
+        " where card_upload_id = %s and person_id = %s",
+        (upload_id, person_id),
+    ).fetchone()
+    return None if row is None else CardOut(id=row[0], scanned_at=row[1], has_back=row[2])
 
 
 def _move_in(admin: AdminContext, storage: CardStorage, upload: PendingUpload, prefix: str) -> None:
     moved: list[Side] = []
-    try:
-        for side in upload.sides:
+    for side in upload.sides:
+        try:
             storage.move(pending_key(admin.network_id, upload.id, side), f"{prefix}/{side}.jpg")
-            moved.append(side)
-    except StorageError as exc:
-        logger.warning(
-            "card attach move failed",
-            extra={"card_upload_id": str(upload.id), "operation": exc.operation},
-        )
-        _undo_moves(admin, storage, upload, prefix, moved)
-        raise CardsUnavailableError() from None
+        except StorageError as exc:
+            logger.warning(
+                "card attach move failed",
+                extra={"card_upload_id": str(upload.id), "operation": exc.operation},
+            )
+            _undo_moves(admin, storage, upload, prefix, moved, uncertain=side)
+            raise CardsUnavailableError() from None
+        moved.append(side)
 
 
 def _undo_moves(
@@ -140,13 +179,28 @@ def _undo_moves(
     upload: PendingUpload,
     prefix: str,
     moved: list[Side],
+    *,
+    uncertain: Side | None = None,
 ) -> None:
-    """Put the upload back as it was; when that is impossible, discard it entirely."""
+    """Put the upload back in pending and release the claim; when that is impossible, discard it.
+
+    `uncertain` is the side whose move failed: Storage may have moved it before the failure
+    (a timeout), so it is moved back too, and a missing object there just means it never moved.
+    Discarding deletes both folders, then the row; a delete that fails leaves the row claimed,
+    and the 24-hour sweep deletes both folders later.
+    """
+    pending = pending_prefix(admin.network_id, upload.id)
     try:
+        if uncertain is not None:
+            storage.move(
+                f"{prefix}/{uncertain}.jpg",
+                pending_key(admin.network_id, upload.id, uncertain),
+                missing_ok=True,
+            )
         for side in moved:
             storage.move(f"{prefix}/{side}.jpg", pending_key(admin.network_id, upload.id, side))
         with db.user_tx(admin.claims) as conn:
-            restore_upload(conn, upload)
+            release_upload(conn, upload.id)
         return
     except (StorageError, psycopg.Error) as exc:
         logger.warning(
@@ -154,8 +208,20 @@ def _undo_moves(
             type(exc).__name__,
             extra={"card_upload_id": str(upload.id)},
         )
-    _delete_quietly(storage, prefix, card_upload_id=upload.id)
-    _delete_quietly(storage, pending_prefix(admin.network_id, upload.id), card_upload_id=upload.id)
+    deleted = [
+        _delete_quietly(storage, folder, card_upload_id=upload.id) for folder in (prefix, pending)
+    ]
+    if not all(deleted):
+        return
+    try:
+        with db.user_tx(admin.claims) as conn:
+            delete_uploads(conn, [upload.id])
+    except psycopg.Error as exc:
+        logger.warning(
+            "card attach discard failed: %s",
+            type(exc).__name__,
+            extra={"card_upload_id": str(upload.id)},
+        )
 
 
 # -- list and serve -----------------------------------------------------------------------------
@@ -215,7 +281,8 @@ def delete_card_objects(storage: CardStorage | None, prefixes: Iterable[str]) ->
         _delete_quietly(storage, prefix)
 
 
-def _delete_quietly(storage: CardStorage, prefix: str, **ids: UUID) -> None:
+def _delete_quietly(storage: CardStorage, prefix: str, **ids: UUID) -> bool:
+    """Delete a folder; False (logged, not raised) when Storage fails."""
     try:
         storage.delete_prefix(prefix)
     except StorageError as exc:
@@ -227,6 +294,8 @@ def _delete_quietly(storage: CardStorage, prefix: str, **ids: UUID) -> None:
                 **{key: str(value) for key, value in ids.items()},
             },
         )
+        return False
+    return True
 
 
 def _require_person(conn: Conn, person_id: UUID) -> None:

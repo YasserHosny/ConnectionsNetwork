@@ -19,6 +19,7 @@ from connections_api import db
 from connections_api.deps import AdminContext, current_admin
 from connections_api.modules.assistant.card_prompt import CardImage
 from connections_api.modules.assistant.card_uploads import (
+    ExpiredUpload,
     Side,
     create_upload,
     delete_uploads,
@@ -276,21 +277,35 @@ def _store(
         raise _cards_unavailable() from None
 
 
-def _delete_expired(admin: AdminContext, storage: CardStorage, expired: list[UUID]) -> None:
-    """Delete expired uploads' objects, then the rows of those whose objects are gone. A Storage
-    failure keeps that row, so a later scan tries again. Housekeeping never fails the scan:
-    every failure is logged (ids and an exception class only), never raised."""
+def _delete_expired(
+    admin: AdminContext, storage: CardStorage, expired: list[ExpiredUpload]
+) -> None:
+    """Delete expired uploads' objects, then the rows of those whose objects are gone. An upload
+    a Save claimed and never finished also has its card folder deleted (only ever one in the
+    admin's own network). A Storage failure keeps that row, so a later scan tries again.
+    Housekeeping never fails the scan: every failure is logged (ids and an operation name
+    only), never raised."""
     removed: list[UUID] = []
     for old in expired:
+        prefixes = [pending_prefix(admin.network_id, old.id)]
+        if old.card_prefix is not None:
+            if old.card_prefix.startswith(f"{admin.network_id}/"):
+                prefixes.append(old.card_prefix)
+            else:
+                logger.warning(
+                    "card upload cleanup skipped a folder outside the network",
+                    extra={"card_upload_id": str(old.id)},
+                )
         try:
-            storage.delete_prefix(pending_prefix(admin.network_id, old))
+            for prefix in prefixes:
+                storage.delete_prefix(prefix)
         except StorageError as exc:
             logger.warning(
                 "card upload cleanup failed",
-                extra={"card_upload_id": str(old), "operation": exc.operation},
+                extra={"card_upload_id": str(old.id), "operation": exc.operation},
             )
             continue
-        removed.append(old)
+        removed.append(old.id)
     if not removed:
         return
     try:

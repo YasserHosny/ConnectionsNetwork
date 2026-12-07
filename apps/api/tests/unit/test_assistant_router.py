@@ -19,6 +19,7 @@ from connections_api.errors import ForbiddenError
 from connections_api.main import create_app
 from connections_api.modules.assistant import router as router_module
 from connections_api.modules.assistant.card_prompt import CARD_SYSTEM_PROMPT
+from connections_api.modules.assistant.card_uploads import ExpiredUpload
 from connections_api.modules.assistant.gateway import AssistantError
 from connections_api.modules.assistant.prompt import Vocabulary
 from connections_api.modules.assistant.router import get_gateway, get_storage
@@ -653,7 +654,7 @@ class FakeUploads:
     def __init__(self) -> None:
         self.rows: dict[UUID, bool] = {}
         self.created: list[dict[str, object]] = []
-        self.expired: list[UUID] = []
+        self.expired: list[ExpiredUpload] = []
         self.deleted: list[list[UUID]] = []
         self.tx_open: list[bool] = []
 
@@ -673,7 +674,7 @@ class FakeUploads:
         )
         return upload_id
 
-    def expired_uploads(self, conn: object, network_id: UUID) -> list[UUID]:
+    def expired_uploads(self, conn: object, network_id: UUID) -> list[ExpiredUpload]:
         self.tx_open.append(TxProbe.open)
         assert network_id == ADMIN.network_id
         return list(self.expired)
@@ -1018,7 +1019,7 @@ def test_a_storage_failure_is_503_and_discards_the_upload(uploads: FakeUploads) 
 def test_old_pending_uploads_are_cleaned_up(uploads: FakeUploads) -> None:  # Review Focus 2
     old_ok, old_failing = uuid4(), uuid4()
     uploads.rows.update({old_ok: True, old_failing: False})
-    uploads.expired = [old_ok, old_failing]
+    uploads.expired = [ExpiredUpload(old_ok, None), ExpiredUpload(old_failing, None)]
     storage = FakeStorage(fail_delete={pending(old_failing)})
     storage.objects[f"{pending(old_ok)}/front.jpg"] = (JPEG, "image/jpeg")
     storage.objects[f"{pending(old_failing)}/front.jpg"] = (JPEG, "image/jpeg")
@@ -1034,6 +1035,33 @@ def test_old_pending_uploads_are_cleaned_up(uploads: FakeUploads) -> None:  # Re
     assert set(uploads.rows) == {old_failing, new_id}
     assert f"{pending(old_failing)}/front.jpg" in storage.objects
     assert f"{pending(new_id)}/front.jpg" in storage.objects
+
+
+def test_an_unfinished_saves_card_folder_is_swept_too(uploads: FakeUploads) -> None:
+    stuck, failing, foreign = uuid4(), uuid4(), uuid4()
+    card = f"{ADMIN.network_id}/{uuid4()}/{uuid4()}"
+    failing_card = f"{ADMIN.network_id}/{uuid4()}/{uuid4()}"
+    other_network = f"{uuid4()}/{uuid4()}/{uuid4()}"
+    uploads.rows.update({stuck: False, failing: False, foreign: False})
+    uploads.expired = [
+        ExpiredUpload(stuck, card),
+        ExpiredUpload(failing, failing_card),
+        ExpiredUpload(foreign, other_network),
+    ]
+    storage = FakeStorage(fail_delete={failing_card})
+    for prefix in (card, failing_card, other_network):
+        storage.objects[f"{prefix}/front.jpg"] = (JPEG, "image/jpeg")
+    client = build_card_client(FakeLlm(), storage)
+
+    assert post_card(client).status_code == 200
+
+    assert card in storage.deleted and pending(stuck) in storage.deleted
+    # A card folder that could not be deleted keeps its row for the next scan; a folder outside
+    # the admin's network is never deleted.
+    assert uploads.deleted == [[stuck, foreign]]
+    assert f"{failing_card}/front.jpg" in storage.objects
+    assert other_network not in storage.deleted
+    assert f"{other_network}/front.jpg" in storage.objects
 
 
 def test_no_database_transaction_is_open_during_the_gateway_call(uploads: FakeUploads) -> None:

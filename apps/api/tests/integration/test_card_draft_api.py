@@ -13,7 +13,7 @@ import json
 import os
 from collections.abc import Iterator
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import psycopg
 import pytest
@@ -24,12 +24,14 @@ from integration.helpers import (
     drop_network,
     make_member,
     make_network,
+    make_person,
     token_for,
 )
 
 from connections_api import db
 from connections_api.main import create_app
 from connections_api.modules.assistant.card_uploads import (
+    ExpiredUpload,
     create_upload,
     delete_uploads,
     expired_uploads,
@@ -178,6 +180,86 @@ def test_a_scan_deletes_this_networks_uploads_older_than_a_day(  # Review Focus 
     assert f"{other_network.network_id}/pending/{theirs}/front.jpg" in storage.objects
 
 
+def claimed_upload(
+    conn: psycopg.Connection[Any],
+    network: NetworkFixture,
+    *,
+    hours: int,
+    claimed_hours: int,
+    card_prefix: str,
+) -> UUID:
+    """An upload a Save claimed `claimed_hours` ago and never finished (the API stopped)."""
+    row = conn.execute(
+        "insert into card_upload (network_id, has_back, created_at, claimed_at, card_prefix)"
+        " values (%s, false, now() - make_interval(hours => %s),"
+        "         now() - make_interval(hours => %s), %s) returning id",
+        (network.network_id, hours, claimed_hours, card_prefix),
+    ).fetchone()
+    assert row is not None
+    return row[0]
+
+
+def test_a_scan_sweeps_a_save_that_never_finished(  # Review Focus 2
+    conn: psycopg.Connection[Any], network: NetworkFixture
+) -> None:
+    card_prefix = f"{network.network_id}/{uuid4()}/{uuid4()}"
+    stuck = claimed_upload(conn, network, hours=25, claimed_hours=2, card_prefix=card_prefix)
+    storage = FakeStorage()
+    storage.objects[f"{network.network_id}/pending/{stuck}/thumb.jpg"] = JPEG
+    storage.objects[f"{card_prefix}/front.jpg"] = JPEG
+    client = client_for(network.admin_claims, FakeLlm(), storage)
+
+    r = post(client)
+
+    assert r.status_code == 200
+    assert stuck not in {row[0] for row in rows(conn, network)}
+    assert not [
+        k
+        for k in storage.objects
+        if k.startswith((card_prefix, f"{network.network_id}/pending/{stuck}"))
+    ]
+
+
+def test_a_scan_leaves_a_save_in_progress_alone(
+    conn: psycopg.Connection[Any], network: NetworkFixture
+) -> None:
+    card_prefix = f"{network.network_id}/{uuid4()}/{uuid4()}"
+    busy = claimed_upload(conn, network, hours=25, claimed_hours=0, card_prefix=card_prefix)
+    storage = FakeStorage()
+    storage.objects[f"{card_prefix}/front.jpg"] = JPEG
+    client = client_for(network.admin_claims, FakeLlm(), storage)
+
+    assert post(client).status_code == 200
+
+    assert busy in {row[0] for row in rows(conn, network)}
+    assert f"{card_prefix}/front.jpg" in storage.objects
+
+
+def test_the_sweep_never_deletes_a_saved_card_or_another_networks_folder(
+    conn: psycopg.Connection[Any], network: NetworkFixture, other_network: NetworkFixture
+) -> None:
+    person = make_person(conn, network.network_id)
+    saved = f"{network.network_id}/{person}/{uuid4()}"
+    conn.execute(
+        "insert into person_card (network_id, person_id, upload_prefix, has_back)"
+        " values (%s, %s, %s, false)",
+        (network.network_id, person, saved),
+    )
+    foreign = f"{other_network.network_id}/{uuid4()}/{uuid4()}"
+    named = claimed_upload(conn, network, hours=25, claimed_hours=2, card_prefix=saved)
+    outside = claimed_upload(conn, network, hours=25, claimed_hours=2, card_prefix=foreign)
+    storage = FakeStorage()
+    storage.objects[f"{saved}/front.jpg"] = JPEG
+    storage.objects[f"{foreign}/front.jpg"] = JPEG
+    client = client_for(network.admin_claims, FakeLlm(), storage)
+
+    assert post(client).status_code == 200
+
+    assert {named, outside}.isdisjoint(row[0] for row in rows(conn, network))
+    assert f"{saved}/front.jpg" in storage.objects
+    assert f"{foreign}/front.jpg" in storage.objects
+
+
 def test_a_member_cannot_scan(conn: psycopg.Connection[Any], network: NetworkFixture) -> None:
     storage = FakeStorage()
     client = client_for(make_member(conn, network), FakeLlm(), storage)
@@ -205,7 +287,7 @@ def test_the_helpers_see_only_the_callers_network_under_rls(
     with db.user_tx(network.admin_claims, DSN) as tx:
         # Even asked for the other network by id, RLS shows only the caller's own rows.
         assert expired_uploads(tx, other_network.network_id) == []
-        assert expired_uploads(tx, network.network_id) == [stale]
+        assert expired_uploads(tx, network.network_id) == [ExpiredUpload(stale, None)]
         delete_uploads(tx, [stale, theirs])
 
     assert [row[0] for row in rows(conn, network)] == [mine]

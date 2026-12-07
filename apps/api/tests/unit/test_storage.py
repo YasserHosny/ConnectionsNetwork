@@ -96,6 +96,24 @@ def test_move_posts_bucket_source_and_destination() -> None:
     assert request.headers["apikey"] == KEY
 
 
+@pytest.mark.parametrize("status", [404, 400])
+def test_move_with_missing_ok_is_false_when_the_source_is_missing(status: int) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(status, json={"statusCode": "404", "error": "not_found"})
+
+    storage = storage_for(handler)
+
+    assert storage.move("net-1/pending/u-1/front.jpg", OBJECT, missing_ok=True) is False
+    with pytest.raises(StorageError):
+        storage.move("net-1/pending/u-1/front.jpg", OBJECT)
+
+
+def test_move_is_true_when_it_moved() -> None:
+    storage = storage_for(lambda request: httpx.Response(200, json={"message": "ok"}))
+
+    assert storage.move("net-1/pending/u-1/front.jpg", OBJECT, missing_ok=True) is True
+
+
 def test_delete_prefix_lists_then_deletes_the_full_keys() -> None:
     seen: list[httpx.Request] = []
 

@@ -14,6 +14,13 @@
 -- `{network_id}/pending/{upload_id}/`; `card_upload` exists so the cleanup can find them
 -- (uploads older than 24 hours are deleted).
 --
+-- Save attaches an upload in three steps: it claims the row (`claimed_at`, and `card_prefix`,
+-- the card folder the objects are moving to), moves the objects, then inserts the person_card
+-- and deletes the claimed row in one transaction. A row left claimed (the API stopped mid-way)
+-- is swept like any other expired upload, card folder included, once an hour has also passed
+-- since the claim. `person_card.card_upload_id` remembers the upload a card was saved from, so
+-- a repeated Save answers with that card.
+--
 -- Deleting a person deletes their cards' rows (the objects are the API's to remove). The
 -- creator references are set null instead, like every other `created_by`: removing the person
 -- who scanned must not remove the card.
@@ -28,7 +35,10 @@ create table public.card_upload (
   has_back             boolean not null,
   created_at           timestamptz not null default now(),
   created_by_person_id uuid,
+  claimed_at           timestamptz,
+  card_prefix          text,
 
+  constraint card_upload_claim_check check ((claimed_at is null) = (card_prefix is null)),
   constraint card_upload_created_by_fk foreign key (network_id, created_by_person_id)
     references public.person (network_id, id) on delete set null (created_by_person_id)
 );
@@ -45,6 +55,8 @@ create table public.person_card (
   has_back             boolean not null,
   scanned_at           timestamptz not null default now(),
   created_by_person_id uuid,
+  -- The upload the card was saved from (that row is gone; no foreign key). One card per upload.
+  card_upload_id       uuid unique,
 
   constraint person_card_person_fk foreign key (network_id, person_id)
     references public.person (network_id, id) on delete cascade,

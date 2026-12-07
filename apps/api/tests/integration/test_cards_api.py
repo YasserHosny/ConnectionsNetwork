@@ -10,8 +10,9 @@ Skipped unless TEST_DATABASE_URL is set (CI always sets it).
 
 from __future__ import annotations
 
+import json
 import os
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from datetime import datetime
 from typing import Any
 from urllib.parse import urlsplit
@@ -32,6 +33,7 @@ from integration.helpers import (
 
 from connections_api import db
 from connections_api.main import create_app
+from connections_api.shared.logging import redact
 from connections_api.shared.storage import StorageError, get_storage
 
 DSN = os.environ.get("TEST_DATABASE_URL", "")
@@ -43,13 +45,25 @@ JPEG = b"\xff\xd8\xff\xe0" + b"\0" * 16
 
 class FakeStorage:
     """The bucket as a dict. `fail_forward_move` names a side whose move out of pending fails;
-    `fail_delete` makes every delete_prefix fail."""
+    with `ambiguous` that move happens first and then reports a failure (a timeout after Storage
+    moved it). `fail_back_move` fails every move into pending; `fail_delete` every delete. `on_move`
+    runs before each move."""
 
-    def __init__(self, *, fail_forward_move: str | None = None, fail_delete: bool = False) -> None:
+    def __init__(
+        self,
+        *,
+        fail_forward_move: str | None = None,
+        ambiguous: bool = False,
+        fail_back_move: bool = False,
+        fail_delete: bool = False,
+    ) -> None:
         self.objects: dict[str, bytes] = {}
         self.fail_forward_move = fail_forward_move
+        self.ambiguous = ambiguous
+        self.fail_back_move = fail_back_move
         self.fail_delete = fail_delete
         self.deleted: list[str] = []
+        self.on_move: Callable[[str, str], None] | None = None
 
     def put(self, key: str, data: bytes, content_type: str) -> None:
         self.objects[key] = data
@@ -57,13 +71,23 @@ class FakeStorage:
     def get(self, key: str) -> bytes | None:
         return self.objects.get(key)
 
-    def move(self, src: str, dst: str) -> None:
+    def move(self, src: str, dst: str, *, missing_ok: bool = False) -> bool:
+        if self.on_move is not None:
+            self.on_move(src, dst)
         forward = "/pending/" in src and "/pending/" not in dst
-        if forward and dst.endswith(f"/{self.fail_forward_move}.jpg"):
+        if not forward and self.fail_back_move:
+            raise StorageError("move", "status 500")
+        failing = forward and dst.endswith(f"/{self.fail_forward_move}.jpg")
+        if failing and not self.ambiguous:
             raise StorageError("move", "status 500")
         if src not in self.objects:
+            if missing_ok:
+                return False
             raise StorageError("move", "status 404")
         self.objects[dst] = self.objects.pop(src)
+        if failing:
+            raise StorageError("move", "ReadTimeout")
+        return True
 
     def delete_prefix(self, prefix: str) -> None:
         if self.fail_delete:
@@ -145,6 +169,15 @@ def cards(conn: psycopg.Connection[Any], person_id: UUID) -> list[tuple[Any, ...
         "select id, upload_prefix, has_back from person_card where person_id = %s",
         (person_id,),
     ).fetchall()
+
+
+def claim(conn: psycopg.Connection[Any], upload_id: UUID) -> tuple[Any, ...]:
+    """(claimed, card_prefix) of the upload's row."""
+    row = conn.execute(
+        "select claimed_at is not null, card_prefix from card_upload where id = %s", (upload_id,)
+    ).fetchone()
+    assert row is not None
+    return tuple(row)
 
 
 def person_exists(conn: psycopg.Connection[Any], person_id: UUID) -> bool:
@@ -272,19 +305,55 @@ def test_attaching_an_expired_or_unknown_upload_is_not_found(
     assert all("/pending/" in k for k in storage.objects)
 
 
-def test_an_upload_attaches_once(
+def test_a_repeated_save_answers_with_the_same_card(
     conn: psycopg.Connection[Any], network: NetworkFixture, person: UUID
 ) -> None:
     storage = FakeStorage()
     upload_id = pending_upload(conn, network, storage)
     client = client_for(network.admin_claims, storage)
+    first = attach(client, person, upload_id)
+    assert first.status_code == 201
 
-    assert attach(client, person, upload_id).status_code == 201
+    # The web lost the first answer and saves again.
+    again = attach(client, person, upload_id)
+
+    assert again.status_code == 201
+    assert again.json() == first.json()
+    assert len(cards(conn, person)) == 1
+    someone_else = make_person(conn, network.network_id, name_latin="Someone Else")
+    other = attach(client, someone_else, upload_id)
+    assert other.status_code == 404
+    assert other.json()["code"] == "card_upload_not_found"
+    assert cards(conn, someone_else) == []
+
+
+def test_the_claim_is_recorded_before_the_moves(
+    conn: psycopg.Connection[Any],
+    network: NetworkFixture,
+    person: UUID,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    storage = FakeStorage()
+    upload_id = pending_upload(conn, network, storage)
+    seen: list[tuple[Any, ...]] = []
+    storage.on_move = lambda src, dst: seen.append(claim(conn, upload_id))
+    client = client_for(network.admin_claims, storage)
+
     r = attach(client, person, upload_id)
 
-    assert r.status_code == 404
-    assert r.json()["code"] == "card_upload_not_found"
-    assert len(cards(conn, person)) == 1
+    assert r.status_code == 201
+    prefix = f"{network.network_id}/{person}/{r.json()['id']}"
+    # Every move ran with the row claimed for this card's folder, which the sweep can find.
+    assert len(seen) == 3
+    assert all(claimed and card_prefix == prefix for claimed, card_prefix in seen)
+    assert uploads(conn, network) == []
+    # One JSON log line per record on stdout (configure_logging); the redaction filter may mask
+    # digit runs inside an id, so the expected values go through it too.
+    lines = [json.loads(line) for line in capsys.readouterr().out.splitlines() if line]
+    claimed = [line for line in lines if line["message"] == "card attach claimed"]
+    assert [(line["card_upload_id"], line["card_prefix"]) for line in claimed] == [
+        (redact(str(upload_id)), redact(prefix))
+    ]
 
 
 def test_attaching_to_an_unknown_person_keeps_the_upload(
@@ -314,11 +383,85 @@ def test_a_failed_move_leaves_the_upload_pending_and_no_card(
     assert r.status_code == 503
     assert r.json()["code"] == "cards_unavailable"
     assert cards(conn, person) == []
-    # The front moved before the back failed; it was moved back, so a retry can attach.
+    # The front moved before the back failed; it was moved back and the claim cleared, so a
+    # retry can attach.
     assert storage.objects == before
     assert uploads(conn, network) == [upload_id]
+    assert claim(conn, upload_id) == (False, None)
     storage.fail_forward_move = None
     assert attach(client, person, upload_id).status_code == 201
+
+
+def test_a_move_that_failed_after_moving_is_moved_back_too(
+    conn: psycopg.Connection[Any], network: NetworkFixture, person: UUID
+) -> None:
+    storage = FakeStorage(fail_forward_move="back", ambiguous=True)
+    upload_id = pending_upload(conn, network, storage)
+    before = dict(storage.objects)
+    client = client_for(network.admin_claims, storage)
+
+    r = attach(client, person, upload_id)
+
+    assert r.status_code == 503
+    # The back reached the card folder although its move reported a failure: it is back in
+    # pending with the front, nothing is left under the person, and a retry attaches.
+    assert storage.objects == before
+    assert claim(conn, upload_id) == (False, None)
+    storage.fail_forward_move = None
+    assert attach(client, person, upload_id).status_code == 201
+
+
+def test_an_upload_that_cannot_be_put_back_is_discarded(
+    conn: psycopg.Connection[Any], network: NetworkFixture, person: UUID
+) -> None:
+    storage = FakeStorage(fail_forward_move="back", fail_back_move=True)
+    upload_id = pending_upload(conn, network, storage)
+    client = client_for(network.admin_claims, storage)
+
+    r = attach(client, person, upload_id)
+
+    assert r.status_code == 503
+    assert storage.objects == {}
+    assert uploads(conn, network) == []
+    assert cards(conn, person) == []
+
+
+def test_a_discard_that_cannot_delete_leaves_the_claim_for_the_sweep(
+    conn: psycopg.Connection[Any], network: NetworkFixture, person: UUID
+) -> None:
+    storage = FakeStorage(fail_forward_move="back", fail_back_move=True, fail_delete=True)
+    upload_id = pending_upload(conn, network, storage)
+    client = client_for(network.admin_claims, storage)
+
+    r = attach(client, person, upload_id)
+
+    assert r.status_code == 503
+    claimed, card_prefix = claim(conn, upload_id)
+    assert claimed
+    assert card_prefix.startswith(f"{network.network_id}/{person}/")
+    assert any(k.startswith(card_prefix + "/") for k in storage.objects)
+
+
+def test_a_failed_insert_puts_the_upload_back(
+    conn: psycopg.Connection[Any], network: NetworkFixture, person: UUID
+) -> None:
+    storage = FakeStorage()
+    upload_id = pending_upload(conn, network, storage)
+    before = dict(storage.objects)
+
+    def delete_person_mid_attach(src: str, dst: str) -> None:
+        if dst.endswith("/thumb.jpg"):
+            conn.execute("delete from person where id = %s", (person,))
+
+    storage.on_move = delete_person_mid_attach
+    client = client_for(network.admin_claims, storage)
+
+    r = attach(client, person, upload_id)
+
+    assert r.status_code == 404
+    assert r.json()["code"] == "not_found"
+    assert storage.objects == before
+    assert claim(conn, upload_id) == (False, None)
 
 
 def test_cards_answer_503_when_storage_is_not_configured(

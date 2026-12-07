@@ -76,15 +76,19 @@ class CardStorage:
         )
         return None if response is None else response.content
 
-    def move(self, src: str, dst: str) -> None:
+    def move(self, src: str, dst: str, *, missing_ok: bool = False) -> bool:
+        """Move an object. True once moved; with `missing_ok`, False when there is no object at
+        `src` (otherwise that is a StorageError like any other failure)."""
         _check_key("move", src)
         _check_key("move", dst)
-        self._send(
+        response = self._send(
             "move",
             "POST",
             "/object/move",
             json={"bucketId": self._bucket, "sourceKey": src, "destinationKey": dst},
+            allow_missing=missing_ok,
         )
+        return response is not None
 
     def delete_prefix(self, prefix: str) -> None:
         """Delete everything under the folder `prefix`, at any depth.

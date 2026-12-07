@@ -7,7 +7,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
-from scripts.voice_add_trial.report import pick, summarise, write
+from scripts.voice_add_trial.report import pick, pick_cards, summarise, write
 
 SETTINGS: dict[str, tuple[str, str | None]] = {
     "haiku": ("claude-haiku-4-5", None),
@@ -669,3 +669,63 @@ def test_failing_cases_name_a_reply_that_did_not_quote_its_guess(tmp_path: Path)
     failing = text.split("## Failing cases")[1].split("\n## ")[0]
     assert "- case 2: reply did not quote the guessed spelling" in failing
     assert "did not ask / asked" not in failing
+
+
+# --- card rows: their own table and their own pick ------------------------------------------------
+
+
+def card_results(**settings: dict[str, Any]) -> dict[str, Any]:
+    """A cards-only run: rows of source `card` over the four case ids, no voice rows."""
+    rows = [
+        r for name, opts in settings.items() for r in setting_rows(name, sources=("card",), **opts)
+    ]
+    doc = results_doc(rows, sources=("card",))
+    doc |= {"planned_card_cases": list(CASE_IDS), "planned_sources": ["card"], "case_ids": []}
+    doc["card_prompt_sha256"] = "cd" * 32
+    return doc
+
+
+def test_card_rows_get_their_own_table_and_pick(tmp_path: Path) -> None:
+    doc = card_results(haiku=dict(correct=2), sonnet_low=dict(cost="0.004"))
+    text = write(doc, tmp_path).read_text(encoding="utf-8")
+    assert "## Card extraction" in text and "## Card pick" in text
+    assert "## Extraction" not in text.replace("## Card extraction", "")
+    assert "## Pick" not in text.replace("## Card pick", "")
+    assert "Card prompt: `" + "cd" * 32 in text
+    chosen = pick_cards(summarise(doc))
+    assert chosen.choice == SETTINGS["sonnet_low"] and "on cards" in chosen.reason
+
+
+def test_the_cheapest_passing_setting_wins_the_card_pick() -> None:
+    doc = card_results(haiku=dict(), sonnet_low=dict(cost="0.004"))
+    assert pick_cards(summarise(doc)).choice == SETTINGS["haiku"]
+
+
+def test_an_invented_field_fails_a_card_setting() -> None:
+    doc = card_results(haiku=dict(invented=1), sonnet_low=dict(cost="0.004"))
+    assert pick_cards(summarise(doc)).choice == SETTINGS["sonnet_low"]
+
+
+def test_a_card_setting_with_turns_not_run_is_not_eligible() -> None:
+    doc = card_results(haiku=dict(), sonnet_low=dict(cost="0.004"))
+    doc["planned_card_cases"] = [*CASE_IDS, "5"]  # a fifth card was planned and never run
+    chosen = pick_cards(summarise(doc))
+    assert chosen.choice is None and "re-run" in chosen.reason
+
+
+def test_voice_rows_and_card_rows_are_picked_apart(tmp_path: Path) -> None:
+    voice = results_where(haiku=dict(), sonnet_low=dict(cost="0.004"))
+    cards = card_results(haiku=dict(correct=2), sonnet_low=dict(cost="0.004"))
+    voice["extraction"] += cards["extraction"]
+    voice["planned_sources"] = ["written", "browser", "card"]
+    voice["planned_card_cases"] = list(CASE_IDS)
+    summary = summarise(voice)
+    assert pick(summary).choice == SETTINGS["haiku"]
+    assert pick_cards(summary).choice == SETTINGS["sonnet_low"]
+    text = write(voice, tmp_path).read_text(encoding="utf-8")
+    assert "## Extraction" in text and "## Card extraction" in text
+
+
+def test_a_run_without_cards_has_no_card_sections(tmp_path: Path) -> None:
+    text = write(results_where(haiku=dict()), tmp_path).read_text(encoding="utf-8")
+    assert "Card" not in text

@@ -327,3 +327,123 @@ def test_json_entry_point_prints_id_and_say_for_every_case(committed: TrialCases
     assert listed == [{"id": c.id, "say": c.say} for c in committed.cases]
     # Arabic stays Arabic, not \uXXXX escapes.
     assert "\\u" not in out.decode("utf-8")
+
+
+# --- card cases: a case with photos of a card instead of a sentence -------------------------------
+
+
+def jpeg(width: int = 1600, height: int = 1000) -> bytes:
+    """Just enough of a JPEG: the start of image and a frame header holding the size."""
+    frame = b"\x08" + height.to_bytes(2, "big") + width.to_bytes(2, "big") + b"\x03" + bytes(9)
+    return b"\xff\xd8\xff\xc0" + (len(frame) + 2).to_bytes(2, "big") + frame + b"\xff\xd9"
+
+
+def card_case(id_: str = "c1", **extra: object) -> dict[str, object]:
+    """A valid card case: no `say`, two photos."""
+    base = case(id_, {"nameLatin": ["Karim Samir"]}, images=["front.jpg", "back.jpg"])
+    del base["say"]
+    return base | extra
+
+
+@pytest.fixture
+def photos(tmp_path: Path) -> Path:
+    for name in ("front.jpg", "back.jpg"):
+        (tmp_path / name).write_bytes(jpeg())
+    return tmp_path
+
+
+def test_a_card_case_has_its_photos_next_to_the_file_and_adds_by_default(
+    write_cases: Writer, photos: Path
+) -> None:
+    (loaded,) = load_cases(write_cases([card_case()])).cases
+    assert loaded.images == [photos / "front.jpg", photos / "back.jpg"]
+    assert loaded.mode == "add" and loaded.say == "" and loaded.is_card
+
+
+def test_an_ordinary_case_has_no_photos(write_cases: Writer) -> None:
+    (loaded,) = load_cases(write_cases([case("1")])).cases
+    assert loaded.images == [] and loaded.mode == "add" and not loaded.is_card
+
+
+def test_an_update_card_starts_from_the_case_it_names(write_cases: Writer, photos: Path) -> None:
+    saved = card_case("saved")
+    update = card_case("again", start_from="saved", mode="update")
+    cases = load_cases(write_cases([saved, update]))
+    form, _, _ = start_state(cases, by_id(cases, "again"))
+    assert by_id(cases, "again").mode == "update" and form.nameLatin == "Karim Samir"
+
+
+def test_a_case_without_photos_can_be_the_saved_person_an_update_starts_from(
+    write_cases: Writer, photos: Path
+) -> None:
+    saved = case("saved", {"nameLatin": ["Karim Samir"]})
+    cases = load_cases(write_cases([saved, card_case("again", start_from="saved", mode="update")]))
+    assert not by_id(cases, "saved").is_card and by_id(cases, "again").is_card
+
+
+def test_a_missing_photo_is_refused_naming_the_case_and_file(
+    write_cases: Writer, photos: Path
+) -> None:
+    (photos / "back.jpg").unlink()
+    with pytest.raises(CasesError, match=r"case c1.*back\.jpg"):
+        load_cases(write_cases([card_case()]))
+
+
+def test_a_photo_that_is_not_a_jpeg_is_refused(write_cases: Writer, photos: Path) -> None:
+    (photos / "front.jpg").write_bytes(b"\x89PNG\r\n\x1a\n" + bytes(40))
+    with pytest.raises(CasesError, match=r"case c1.*front\.jpg.*JPEG"):
+        load_cases(write_cases([card_case()]))
+
+
+def test_a_jpeg_with_no_readable_size_is_refused(write_cases: Writer, photos: Path) -> None:
+    (photos / "front.jpg").write_bytes(b"\xff\xd8\xff\xd9")
+    with pytest.raises(CasesError, match=r"case c1.*front\.jpg"):
+        load_cases(write_cases([card_case()]))
+
+
+@pytest.mark.parametrize(
+    ("extra", "message"),
+    [
+        ({"say": "ضيف كريم."}, "say"),
+        ({"history_reply": "تمام."}, "history_reply"),
+        ({"mode": "merge"}, "mode"),
+        ({"images": []}, "images"),
+        ({"images": ["a.jpg", "b.jpg", "c.jpg"]}, "images"),
+        ({"images": ["../front.jpg"]}, "relative"),
+        ({"images": ["/etc/hosts"]}, "relative"),
+    ],
+)
+def test_a_card_case_that_breaks_a_rule_is_refused(
+    write_cases: Writer, photos: Path, extra: dict[str, object], message: str
+) -> None:
+    broken = card_case(**extra)
+    if extra.get("images") == []:
+        broken.pop("images")  # no photos at all makes it an ordinary case, which then needs a say
+        message = "say"
+    with pytest.raises(CasesError, match=message):
+        load_cases(write_cases([broken]))
+
+
+def test_a_mode_needs_photos(write_cases: Writer) -> None:
+    with pytest.raises(CasesError, match="mode"):
+        load_cases(write_cases([case("1", mode="update")]))
+
+
+def test_a_sentence_case_cannot_start_from_a_card_case(write_cases: Writer, photos: Path) -> None:
+    follow_up = case("2", start_from="c1", history_reply="تمام.")
+    with pytest.raises(CasesError, match="card"):
+        load_cases(write_cases([card_case(), follow_up]))
+
+
+EXAMPLE_CARDS = Path(__file__).parents[1] / "cards.example.yaml"
+
+
+def test_the_committed_example_shows_the_format_and_loads(tmp_path: Path) -> None:
+    """The example names its photos but ships none: the test puts stand-ins next to a copy."""
+    copy = tmp_path / "cards.yaml"
+    copy.write_text(EXAMPLE_CARDS.read_text(encoding="utf-8"), encoding="utf-8")
+    (tmp_path / "front.jpg").write_bytes(jpeg())
+    (tmp_path / "back.jpg").write_bytes(jpeg())
+    cards = load_cases(copy)
+    assert [c.is_card for c in cards.cases] == [True]
+    assert cards.cases[0].images == [tmp_path / "front.jpg", tmp_path / "back.jpg"]

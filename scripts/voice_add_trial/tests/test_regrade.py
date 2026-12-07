@@ -18,7 +18,14 @@ from scripts.voice_add_trial import regrade, report
 from scripts.voice_add_trial.cases import CASES_PATH, TurnCase
 from scripts.voice_add_trial.grade import TurnGrade
 from scripts.voice_add_trial.run import main as run_main
-from scripts.voice_add_trial.tests.test_run import TRIAL_KEY, FakeClock, FakeGateway
+from scripts.voice_add_trial.tests.test_run import (
+    CARD_OUTPUT,
+    TRIAL_KEY,
+    FakeClock,
+    FakeGateway,
+    cards_file,
+    jpeg,
+)
 
 KARIM = {"changes": {"nameAr": "كريم"}, "reply": "علاقتك بيه إيه؟", "declined": []}
 
@@ -289,3 +296,67 @@ def test_regrade_refuses_while_a_run_holds_the_out_dir(
     no_network(monkeypatch)
     assert regrade.main([str(path)]) == 2
     assert path.read_text(encoding="utf-8") == before and ".run.lock" in capsys.readouterr().err
+
+
+# --- card rows ------------------------------------------------------------------------------------
+
+
+def run_card_trial(out: Path, cards: Path, fake: FakeGateway) -> dict[str, Any]:
+    clock = FakeClock()
+    code = run_main(
+        ["--yes", "--out", str(out), "--matrix", "haiku", "--cards", str(cards), "--cards-only"],
+        transport=fake.transport,
+        clock=clock,
+        sleep=clock.sleep,
+        environ={"AG_TRIAL_KEY": TRIAL_KEY},
+    )
+    assert code == 0
+    return load(out / "results.json")
+
+
+def edited_cards(cards: Path, name: str) -> Path:
+    doc = yaml.safe_load(cards.read_text(encoding="utf-8"))
+    doc["cases"][0]["expect"]["nameLatin"] = [name]
+    cards.write_text(yaml.safe_dump(doc, allow_unicode=True), encoding="utf-8")
+    return cards
+
+
+def test_card_rows_regrade_against_the_cards_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    out = tmp_path / "out"
+    cards = cards_file(tmp_path)
+    fake = FakeGateway()
+    fake.output = CARD_OUTPUT
+    before = run_card_trial(out, cards, fake)
+    assert row_of(before, "card-1")["grade"]["wrong"] == []
+    calls = len(fake.requests)
+    no_network(monkeypatch)
+
+    # The voice cases file is not the cards file: without --cards the card rows cannot be graded.
+    assert regrade.main([str(out / "results.json")]) == 2
+    assert "--cards" in capsys.readouterr().err
+
+    # An expectation the owner fixes after seeing the run: graded again, nothing sent.
+    edited_cards(cards, "Karim S. Samir")
+    assert regrade.main([str(out / "results.json"), "--cards", str(cards)]) == 0
+    after = load(out / "results.json")
+    assert row_of(after, "card-1")["grade"]["wrong"] == ["nameLatin"]
+    assert row_of(after, "card-1")["draft"] == row_of(before, "card-1")["draft"]
+    assert len(fake.requests) == calls
+    # Only the expectation changed: the model saw the same photos and context.
+    assert after["regraded"]["inputs_changed"] == []
+    # A cards-only run never had the voice cases: they are not "added since the run".
+    assert after["regraded"]["added"] == [] and after["regraded"]["unmeasured"] == []
+
+
+def test_a_changed_photo_is_named_as_an_input_change(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out = tmp_path / "out"
+    cards = cards_file(tmp_path)
+    run_card_trial(out, cards, FakeGateway())
+    (cards.parent / "front.jpg").write_bytes(jpeg(1000, 700))
+    no_network(monkeypatch)
+    regrade.main([str(out / "results.json"), "--cards", str(cards)])
+    assert load(out / "results.json")["regraded"]["inputs_changed"] == ["card-1"]

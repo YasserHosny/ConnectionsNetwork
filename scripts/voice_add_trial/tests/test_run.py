@@ -18,6 +18,7 @@ from typing import Any
 import httpx
 import pytest
 import yaml
+from connections_api.modules.assistant.card_prompt import CARD_SYSTEM_PROMPT
 from connections_api.modules.assistant.contract import Draft
 from connections_api.modules.assistant.fields import FormState
 from connections_api.modules.assistant.prompt import OUTPUT_SCHEMA, SYSTEM_PROMPT, Vocabulary
@@ -991,3 +992,153 @@ def test_a_grading_exception_on_an_infra_error_row_keeps_it_infra(
     row = r["extraction"][0]
     assert row["failure"] == "infra" and row["grade_error"] == "ValueError"
     assert (row["fields_total"], row["required_total"]) == (0, 0)
+
+
+# --- the card trial: cases with photos ------------------------------------------------------------
+
+
+def jpeg(width: int, height: int) -> bytes:
+    frame = b"\x08" + height.to_bytes(2, "big") + width.to_bytes(2, "big") + b"\x03" + bytes(9)
+    return b"\xff\xd8\xff\xc0" + (len(frame) + 2).to_bytes(2, "big") + frame + b"\xff\xd9"
+
+
+FRONT, BACK = jpeg(1600, 1000), jpeg(1200, 800)
+CARD_OUTPUT = {
+    "changes": {"nameLatin": "Karim Samir"},
+    "reply": "Ready to check.",
+    "declined": [],
+}
+
+
+def cards_file(tmp_path: Path, *, mode: str = "add") -> Path:
+    """A cards folder (two photos and a cards.yaml with one case) away from the run's --out."""
+    folder = tmp_path / "cards"
+    folder.mkdir()
+    (folder / "front.jpg").write_bytes(FRONT)
+    (folder / "back.jpg").write_bytes(BACK)
+    case = {
+        "id": "card-1",
+        "images": ["front.jpg", "back.jpg"],
+        "mode": mode,
+        "expect": {name: "any" for name in FormState.model_fields if name != "connectedToAdmin"}
+        | {"nameLatin": ["Karim Samir"]},
+    }
+    path = folder / "cards.yaml"
+    doc = {"vocabulary": {"skills": [], "industries": []}, "cases": [case]}
+    path.write_text(yaml.safe_dump(doc, allow_unicode=True), encoding="utf-8")
+    return path
+
+
+def card_jobs(cards: Path, matrix: str = "haiku") -> list[run_module.Job]:
+    return run_module._plan(CASES, {}, run_module._matrix(matrix), load_cases(cards))
+
+
+def test_a_card_case_plans_one_card_job_per_setting(tmp_path: Path) -> None:
+    jobs = card_jobs(cards_file(tmp_path), "haiku,sonnet-low")
+    mine = [j for j in jobs if j.source == run_module.CARD]
+    assert [(j.setting.name, j.case.id) for j in mine] == [
+        ("haiku", "card-1"),
+        ("sonnet-low", "card-1"),
+    ]
+    assert not [j for j in jobs if j.source == run_module.CARD and j.case.id != "card-1"]
+
+
+def test_a_card_job_sends_the_card_prompt_and_two_image_blocks_then_the_text(
+    tmp_path: Path,
+) -> None:
+    (job,) = [j for j in card_jobs(cards_file(tmp_path)) if j.source == run_module.CARD]
+    assert job.system == CARD_SYSTEM_PROMPT
+    (message,) = job.messages
+    kinds = [block["type"] for block in message["content"]]
+    assert kinds == ["image", "image", "text"]
+    assert base64.b64decode(message["content"][0]["data"]) == FRONT
+    assert base64.b64decode(message["content"][1]["data"]) == BACK
+    assert message["content"][0]["media_type"] == "image/jpeg"
+    assert "mode: add" in message["content"][2]["text"]
+
+
+def test_the_request_to_the_gateway_carries_the_card_prompt_and_the_photos(
+    run: Runner, fake: FakeGateway, tmp_path: Path
+) -> None:
+    fake.output = CARD_OUTPUT
+    code, results = run("--yes", "--cards", str(cards_file(tmp_path)), "--cards-only")
+    assert code == 0 and results is not None
+    (body,) = fake.llm_bodies
+    assert body["system"] == CARD_SYSTEM_PROMPT and body["output_schema"] == OUTPUT_SCHEMA
+    (message,) = body["messages"]
+    assert [b["type"] for b in message["content"]] == ["image", "image", "text"]
+    assert body["context"] and json.loads(body["context"])["form"]["nameLatin"] == ""
+    (row,) = results["extraction"]
+    assert row["source"] == "card" and row["case_id"] == "card-1"
+    assert row["grade"] is not None and row["grade"]["fields_correct"] == 1
+    assert results["sources"] == ["card"] and results["planned_card_cases"] == ["card-1"]
+
+
+def test_without_cards_there_are_no_card_jobs(run: Runner, fake: FakeGateway) -> None:
+    _, results = run("--yes")
+    assert results is not None and {r["source"] for r in results["extraction"]} == {"written"}
+    assert all(b["system"] == SYSTEM_PROMPT for b in fake.llm_bodies)
+
+
+def test_cards_join_the_voice_cases_in_one_run(
+    run: Runner, fake: FakeGateway, tmp_path: Path
+) -> None:
+    fake.output = CARD_OUTPUT
+    _, results = run("--yes", "--cards", str(cards_file(tmp_path)))
+    assert results is not None
+    assert [r["source"] for r in results["extraction"]].count("card") == 1
+    assert len(results["extraction"]) == len(CASES.cases) + 1
+    assert results["sources"] == ["written", "card"]
+
+
+def test_cards_only_needs_cards(run: Runner) -> None:
+    with pytest.raises(SystemExit):
+        run("--cards-only")
+
+
+def test_an_update_card_job_says_so_and_starts_from_the_saved_person(tmp_path: Path) -> None:
+    path = cards_file(tmp_path, mode="update")
+    doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+    saved = {"id": "saved", "say": "ضيف كريم.", "expect": dict(doc["cases"][0]["expect"])}
+    doc["cases"] = [saved, {**doc["cases"][0], "start_from": "saved"}]
+    path.write_text(yaml.safe_dump(doc, allow_unicode=True), encoding="utf-8")
+    (job,) = [j for j in card_jobs(path) if j.source == run_module.CARD]
+    assert "mode: update" in job.messages[0]["content"][-1]["text"]
+    assert job.start.nameLatin == "Karim Samir"
+
+
+def test_a_card_job_is_priced_with_its_photos_and_not_their_base64(tmp_path: Path) -> None:
+    (job,) = [j for j in card_jobs(cards_file(tmp_path)) if j.source == run_module.CARD]
+    # 1600x1000 and 1200x800 fit 1568 px after scaling: 1568 x 980 and 1200 x 800 / 750 tokens.
+    assert job.image_tokens == 2049 + 1280
+    assert job.uncached_bytes() < 20_000  # the context and the text: no 2 x base64 of a photo
+    price = PRICES["claude-haiku-4-5"]
+    plain = call_worst_case(price, job.input_bytes())
+    assert call_worst_case(price, job.input_bytes(), job.image_tokens) - plain == (
+        Decimal(job.image_tokens) * price.cache_write / 1_000_000
+    )
+
+
+def test_the_plan_counts_card_calls(
+    capsys: pytest.CaptureFixture[str], run: Runner, tmp_path: Path
+) -> None:
+    code, _ = run("--cards", str(cards_file(tmp_path)), "--cards-only")
+    out = capsys.readouterr().out
+    assert code == 0 and "1 extraction calls" in out and "worst case" in out
+
+
+def test_a_bad_cards_file_exits_2(
+    capsys: pytest.CaptureFixture[str], run: Runner, tmp_path: Path
+) -> None:
+    path = cards_file(tmp_path)
+    (path.parent / "back.jpg").unlink()
+    code, _ = run("--yes", "--cards", str(path))
+    assert code == 2 and "back.jpg" in capsys.readouterr().err
+
+
+def test_the_card_input_hash_ignores_the_date_and_follows_the_photos(tmp_path: Path) -> None:
+    path = cards_file(tmp_path)
+    first = card_jobs(path)[-1].input_sha256()
+    assert first == card_jobs(path)[-1].input_sha256()
+    (path.parent / "back.jpg").write_bytes(jpeg(1200, 801))
+    assert card_jobs(path)[-1].input_sha256() != first

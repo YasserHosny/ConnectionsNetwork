@@ -322,12 +322,67 @@ grade no setting is eligible until a re-run. To rebuild `report.md` alone, run
 3. Note the numbers (the picked setting, its accuracy and cost per case, and the speech result) in
    `docs/superpowers/assistant-gateway-followups.md`.
 
+## Card trial
+
+The same runner measures the card scan (photos of a business, job or ID card in, the Add person
+form out), to choose the model of the gateway's `person_scan` use case. It needs steps 1-3 above
+(local Postgres, the trial key, the gateway with `ANTHROPIC_API_KEY`), and nothing from steps 4-5
+(no recordings).
+
+**Where the photos go.** Put the owner's card photos (JPEG, one or two per card, front first) in
+`scripts/voice_add_trial/cards/`, next to a `cards.yaml` that describes them. The folder is
+gitignored: it holds real people's data, so it stays on this machine. The photos are sent to the
+gateway and on to Anthropic when you run with `--yes`, and nowhere else; `out/results.json` keeps a
+hash of them, never the images, but it does keep what each model read from the cards (the parsed
+answers), so treat `out/` like the photos.
+
+**`cards.yaml`.** The same format as `cases.yaml` (a `vocabulary` and `cases` with an `expect` per
+form field), with `images` instead of `say`. [`cards.example.yaml`](cards.example.yaml) is a
+fictional case showing every field. In short:
+
+```yaml
+vocabulary: {skills: [], industries: []}
+cases:
+  - id: karim-business
+    images: [karim-front.jpg, karim-back.jpg]   # relative to this folder; JPEG; one or two
+    mode: add                                   # or update, with start_from: a saved person
+    expect:
+      nameLatin: ["Karim Samir"]
+      contacts: [{kind: phone, value: "+201001234567"}]
+      adminNotes: {contains: ["From the card"]}
+      # ...every other form field: a list of acceptable values, `empty` (not printed on the
+      # card: the model must not invent it) or `any`
+```
+
+A card case has no `say` and no `history_reply`. For `mode: update`, `start_from` names an earlier
+case whose `expect` is the person already saved (it can be a case without photos: it is never
+sent, it only gives the update its start). A photo that is missing, or not a JPEG, stops the run
+before any call, naming the case and file.
+
+**Run it** (the plan first, without `--yes`, to see the cost with the photos counted):
+
+```bash
+AG_TRIAL_KEY=$(cat scripts/voice_add_trial/out/.trial-key) uv run --project apps/api python -m scripts.voice_add_trial.run --matrix haiku,sonnet-low,sonnet-medium --cards scripts/voice_add_trial/cards/cards.yaml
+```
+
+That also runs the 23 voice cases (written) for each setting. Add `--cards-only` to run just the
+cards, and `--yes` to really send. Each card is one call per setting, with the card prompt and the
+photos as image blocks. A photo costs about width x height / 750 tokens after scaling to 1568 px
+on its longest side (the plan counts that), so a two-sided card is a few thousand tokens.
+
+The report gets its own **Card extraction** table and **Card pick** (the same rule as the voice
+pick: the cheapest setting with invented 0, overwritten 0 and field accuracy >= 90%), apart from
+the voice results. If you correct an expectation in `cards.yaml` after seeing a run, grade the
+stored answers again, free: `... regrade out/results.json --cards scripts/voice_add_trial/cards/cards.yaml`.
+
+When done, delete `scripts/voice_add_trial/cards` with the rest (see Clean up).
+
 ## Clean up
 
 ```bash
 kill %1                                   # the gateway (main shell, where you started it)
 docker rm -f ag-trial-pg                  # the trial's Postgres and its ledger
-rm -rf scripts/voice_add_trial/recordings scripts/voice_add_trial/out   # your voice, when you are done
+rm -rf scripts/voice_add_trial/recordings scripts/voice_add_trial/out scripts/voice_add_trial/cards   # your voice and card photos, when you are done
 ```
 
 Stop the page's server in the second terminal (Ctrl+C) if it still runs. Then close the main shell, or `unset AG_TRIAL_KEY AG_TRIAL_KEY_HASH AG_CONNECTIONS_KEY_HASH ANTHROPIC_API_KEY OPENAI_API_KEY`.

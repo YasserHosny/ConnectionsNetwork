@@ -167,7 +167,7 @@ class GatewayClient:
         effort: str | None,
         system: str,
         context: str | None,
-        messages: list[dict[str, str]],
+        messages: list[dict[str, Any]],
         schema: Mapping[str, Any],
     ) -> CallResult:
         """One structured-output call. `effort` is sent only when it is not None."""

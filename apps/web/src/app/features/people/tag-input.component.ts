@@ -287,6 +287,14 @@ export class TagInputComponent {
     return this.text().trim() ? label : null;
   }
 
+  /** On a form reset: forgets what is typed and not yet added. */
+  clearPending(): void {
+    this.text.set('');
+    this.category.set(null);
+    this.suggestions.set([]);
+    this.categoryMissing.set(false);
+  }
+
   /** A picked suggestion fills in the text and the category it is filed under. */
   protected applySuggestion(suggestion: TagSuggestion): void {
     this.text.set(suggestion.label);

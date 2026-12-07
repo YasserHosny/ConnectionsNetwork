@@ -903,6 +903,46 @@ describe('PersonFormComponent', () => {
       expect(clearAll()).toBeNull();
     });
 
+    it('drops a tag typed but not added, so the next person is saved without it', async () => {
+      create();
+      setText('nameLatin', 'Sara Ali');
+      (el().querySelector('details.more summary') as HTMLElement).click();
+      fixture.detectChanges();
+      const industry = el().querySelectorAll('app-tag-input input')[1] as HTMLInputElement;
+      industry.value = 'Banking';
+      industry.dispatchEvent(new Event('input'));
+      fixture.detectChanges();
+
+      await answerClearAll('confirm');
+      setText('nameLatin', 'Omar Hassan');
+      chooseStrength('weak');
+      await submit();
+
+      expect(submitter.calls.mostRecent().args[0].industries).toEqual([]);
+    });
+
+    it('drops a contact card still being read, so it does not fill the cleared form', async () => {
+      let finishRead!: (text: string) => void;
+      spyOn(File.prototype, 'text').and.callFake(() => new Promise<string>((resolve) => (finishRead = resolve)));
+      create();
+      setText('nameLatin', 'Sara Ali');
+      fixture.detectChanges();
+      const input = el().querySelector('input.card-file') as HTMLInputElement;
+      const files = new DataTransfer();
+      files.items.add(new File([''], 'Omar.vcf', { type: 'text/vcard' }));
+      input.files = files.files;
+      input.dispatchEvent(new Event('change'));
+
+      await answerClearAll('confirm');
+      finishRead(['BEGIN:VCARD', 'FN:Omar Hassan', 'TEL:0122 222 2222', 'END:VCARD'].join('\n'));
+      await new Promise((resolve) => setTimeout(resolve));
+      fixture.detectChanges();
+
+      expect(value('nameLatin')).toBe('');
+      expect((el().querySelector('fieldset.contacts input.contact-value') as HTMLInputElement).value).toBe('');
+      expect((el().querySelector('button.save') as HTMLButtonElement).disabled).toBeFalse();
+    });
+
     it('asks first and, when cancelled, keeps everything', async () => {
       create();
       setText('nameLatin', 'Sara Ali');

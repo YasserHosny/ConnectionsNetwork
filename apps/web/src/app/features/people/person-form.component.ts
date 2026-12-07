@@ -919,12 +919,11 @@ export class PersonFormComponent implements OnInit, AssistantFormHost {
     // A card read is kept at once, even when it changed no field: Save must still attach it.
     effect(
       () => {
-        if (this.assistantPanel()?.cardUploadIds().length) {
-          untracked(() => {
-            this.keepTypedDraft();
-            this.refreshFilled();
-          });
-        }
+        const read = this.assistantPanel()?.cardUploadIds().length ?? 0;
+        untracked(() => {
+          if (read) this.keepTypedDraft();
+          this.refreshFilled();
+        });
       },
       { injector: this.injector },
     );
@@ -1133,6 +1132,11 @@ export class PersonFormComponent implements OnInit, AssistantFormHost {
   protected discardDraft(): void {
     this.drafts.clear(this.draftKey());
     this.idempotencyKey = null;
+    // A tag typed but not added, or a contact card still being read, belongs to the entry going away.
+    this.tagInputs().forEach((tagInput) => tagInput.clearPending());
+    this.cardChoices++;
+    this.readingCard.set(false);
+    this.cardProblem.set(null);
     this.restoredCardUploads.set([]);
     this.apply(this.startingValue());
     this.clearAssistantMarks();

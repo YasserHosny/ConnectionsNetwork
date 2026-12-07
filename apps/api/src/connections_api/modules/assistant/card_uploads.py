@@ -1,10 +1,10 @@
 """Pending card scans: the `card_upload` rows (migration 20261207000002) and their object keys.
 
 A scan's photos wait in the bucket under `{network_id}/pending/{upload_id}/` until Save attaches
-them to a person (modules/cards). Uploads never attached are deleted after 24 hours by a later
-scan in the same network, together with the card folder of a Save that claimed one and never
-finished. Every function runs in the caller's transaction, as the admin
-under RLS, so it only ever sees that admin's network.
+them to a person (modules/cards). Uploads never attached are deleted once 24 hours old by the
+next scans in the same network (two a scan, oldest first), together with the card folder of a
+Save that claimed one and never finished. Every function runs in the caller's transaction, as
+the admin under RLS, so it only ever sees that admin's network.
 """
 
 from __future__ import annotations
@@ -18,9 +18,12 @@ import psycopg
 
 Side = Literal["front", "back", "thumb"]
 
-# How many expired uploads one scan deletes: bounds the Storage calls a scan makes before its
-# gateway call. A scan is rate limited to 10 a minute, so the cleanup always keeps up.
-EXPIRED_BATCH = 10
+# How many expired uploads one scan deletes. The sweep runs before the gateway call, so this
+# bounds the Storage calls (at most 4 an upload: list and delete of the pending and the card
+# folder) a scan waits for: kept small so a slow Storage still leaves the gateway its time under
+# Nginx's 60 s read timeout. Each scan adds one upload and removes up to two, so a backlog drains
+# over the following scans; an expired upload is gone once its network has scanned enough.
+EXPIRED_BATCH = 2
 
 # A Save that claimed an upload (it is moving the objects to a card folder) is left alone for an
 # hour after the claim, so the sweep never deletes objects an attach is still moving. An attach

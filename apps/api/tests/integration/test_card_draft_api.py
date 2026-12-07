@@ -180,6 +180,22 @@ def test_a_scan_deletes_this_networks_uploads_older_than_a_day(  # Review Focus 
     assert f"{other_network.network_id}/pending/{theirs}/front.jpg" in storage.objects
 
 
+def test_a_scan_sweeps_at_most_the_two_oldest_expired_uploads(
+    conn: psycopg.Connection[Any], network: NetworkFixture
+) -> None:
+    """The sweep runs before the gateway call, so it is capped: a backlog drains over later
+    scans (each adds one upload and removes up to two)."""
+    oldest, older, old = (old_upload(conn, network, hours) for hours in (40, 30, 25))
+    client = client_for(network.admin_claims, FakeLlm(), FakeStorage())
+
+    r = post(client)
+
+    assert r.status_code == 200
+    new_id = UUID(r.json()["card_upload_id"])
+    assert {row[0] for row in rows(conn, network)} == {old, new_id}
+    assert {oldest, older}.isdisjoint(row[0] for row in rows(conn, network))
+
+
 def claimed_upload(
     conn: psycopg.Connection[Any],
     network: NetworkFixture,

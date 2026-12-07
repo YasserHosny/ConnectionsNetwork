@@ -171,7 +171,7 @@ def card_draft(
     prefix) so that Save attaches them without a second upload; the front and back go to the
     gateway's person_scan use case, the thumbnail is only stored. When the turn fails after the
     upload was made, the row and its objects are deleted again. Each scan also deletes the
-    network's pending uploads older than 24 hours.
+    network's two oldest pending uploads older than 24 hours (`EXPIRED_BATCH`).
 
     A plain `def`, run in the threadpool: the Storage client is synchronous. No database
     connection is held across a Storage or gateway call. As for transcribe, Nginx (4m) and
@@ -280,7 +280,9 @@ def _store(
 def _delete_expired(
     admin: AdminContext, storage: CardStorage, expired: list[ExpiredUpload]
 ) -> None:
-    """Delete expired uploads' objects, then the rows of those whose objects are gone. An upload
+    """Delete expired uploads' objects, then the rows of those whose objects are gone: at most
+    `EXPIRED_BATCH` (2) a scan, the oldest first, so the scan still has its time for the gateway
+    under the proxy timeout and a backlog drains over the next scans. An upload
     a Save claimed and never finished also has its card folder deleted (only ever one in the
     admin's own network). A Storage failure keeps that row, so a later scan tries again.
     Housekeeping never fails the scan: every failure is logged (ids and an operation name

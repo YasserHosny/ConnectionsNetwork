@@ -346,6 +346,9 @@ Plan: `docs/superpowers/plans/2026-12-03-voice-add.md`. Turning it on:
     device. Cards are attached after the person is saved, and a failed attach never fails the
     save. The server accepts JPEG only. A `card_upload` claim marker (`claimed_at`, `card_prefix`)
     means every stored object is covered by the 24-hour sweep, even when a save stops half-way.
+    The sweep runs on the scan request, before the gateway call, so it takes at most two expired
+    uploads a scan (oldest first): an expired upload goes with the network's next scans, not at
+    the 24-hour mark.
     Images are served only through the API, as `data:` URLs, so the CSP is unchanged. Update scans
     merge on the server: items the model dropped are added back, strength is never changed, and
     the notes guard applies. Cost if wrong: a card to re-scan, or a detail to fix by hand.

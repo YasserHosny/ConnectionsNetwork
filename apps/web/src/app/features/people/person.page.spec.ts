@@ -111,7 +111,7 @@ describe('PersonPage', () => {
     };
     assistantStatus = jasmine
       .createSpy<() => Observable<AssistantStatus>>('status')
-      .and.returnValue(of({ available: true, reason: null }));
+      .and.returnValue(of({ available: true, reason: null, cards: true }));
     TestBed.configureTestingModule({
       providers: [
         provideRouter([{ path: 'people/:id', component: PersonPage }, { path: 'search', children: [] }]),
@@ -576,6 +576,14 @@ describe('PersonPage', () => {
     it('offers no "Scan card" when the assistant is not available, or its status fails', async () => {
       assistantStatus.and.returnValue(of({ available: false, reason: 'not_configured' }));
       await open();
+      expect(el().querySelector('a.scan-card')).toBeNull();
+      expect(el().querySelector('a.edit')).not.toBeNull();
+    });
+
+    it('offers no "Scan card" when card storage is not set up, though the assistant is available', async () => {
+      assistantStatus.and.returnValue(of({ available: true, reason: null, cards: false }));
+      await open();
+
       expect(el().querySelector('a.scan-card')).toBeNull();
       expect(el().querySelector('a.edit')).not.toBeNull();
     });

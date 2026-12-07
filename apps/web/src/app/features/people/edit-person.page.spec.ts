@@ -20,6 +20,7 @@ const AVAILABLE: AssistantStatus = {
   reason: null,
   speech: { mode: 'browser', language: 'ar-EG', max_seconds: 59 },
   budget: BUDGET,
+  cards: true,
 };
 
 const PERSON = {
@@ -181,6 +182,13 @@ describe('EditPersonPage', () => {
       expect(el().querySelector('app-assistant-panel textarea')).toBeNull();
       expect(el().querySelector('app-assistant-panel ag-voice-capture')).toBeNull();
       expect(el().querySelector('app-assistant-panel .speech-language')).toBeNull();
+    });
+
+    it('shows no panel at all when card storage is not set up', async () => {
+      assistant.status.and.returnValue(of({ ...AVAILABLE, cards: false }));
+      await openScan();
+
+      expect(el().querySelector('app-assistant-panel .assistant')).toBeNull();
     });
 
     it('reads the card in update mode into the form', async () => {

@@ -572,7 +572,7 @@ export class PersonPage {
         catchError(() => of(null)),
         takeUntilDestroyed(),
       )
-      .subscribe((status) => this.scanAvailable.set(status?.available === true));
+      .subscribe((status) => this.scanAvailable.set(status?.cards === true));
     inject(ActivatedRoute)
       .paramMap.pipe(
         map((params) => params.get('id') ?? ''),

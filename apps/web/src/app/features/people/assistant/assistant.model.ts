@@ -26,6 +26,8 @@ export interface AssistantStatus {
   reason: 'not_configured' | 'unavailable' | null;
   speech?: AssistantSpeech;
   budget?: Budget;
+  /** Card scan can be offered: the assistant is available and card storage is set up. */
+  cards?: boolean;
 }
 
 /** The form as the assistant sees it: the person form, with who it is connected to reduced to a flag. */

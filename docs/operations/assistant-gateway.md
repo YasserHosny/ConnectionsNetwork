@@ -244,6 +244,8 @@ are done and the gateway container is healthy.
    `not_configured` means one of the two variables is missing or blank on the API container, and
    `unavailable` that the gateway could not be reached or refused the key. `available: false`
    with `reason: null` (and `speech` and `budget` present) means the month's budget is used up.
+   `cards` is true only when the assistant is available and `SUPABASE_STORAGE_KEY` is set on
+   `connections-api`; the web app offers Scan card only then, and voice add does not depend on it.
 4. **Request size.** Two upload routes take more than 1m: the audio upload (`POST
    /api/v1/assistant/transcribe`, 11m) and the card scan (`POST /api/v1/assistant/card-draft`,
    4m). Nginx allows both already (`infra/nginx/nginx.conf`) and the API enforces the same caps,

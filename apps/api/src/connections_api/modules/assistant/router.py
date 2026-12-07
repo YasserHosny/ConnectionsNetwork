@@ -70,7 +70,9 @@ __all__ = ["get_gateway", "get_storage", "router"]
 
 
 @router.get("/status", response_model=AssistantStatus | AssistantUnavailable)
-def assistant_status(admin: Admin, gateway: Gateway) -> AssistantStatus | AssistantUnavailable:
+def assistant_status(
+    admin: Admin, gateway: Gateway, storage: Storage
+) -> AssistantStatus | AssistantUnavailable:
     """What the add form may offer now. A gateway problem is an answer, never an error."""
     if gateway is None:
         return AssistantUnavailable(reason="not_configured")
@@ -82,6 +84,7 @@ def assistant_status(admin: Admin, gateway: Gateway) -> AssistantStatus | Assist
         available=result.available,
         speech=Speech(mode=result.speech_mode, language=result.language),
         budget=result.budget,
+        cards=result.available and storage is not None,
     )
 
 

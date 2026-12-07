@@ -157,7 +157,9 @@ interface SpeechSession {
  * turns and what the admin declined to give) lives here only: a new panel starts a new one.
  *
  * `scanOnly` (Edit person) keeps only the card controls: no text box, no mic, no language switch,
- * no Send. Its card reads are update-mode turns for the person as they are.
+ * no Send. Its card reads are update-mode turns for the person as they are. The card controls
+ * show only when `status.cards` says card storage is set up; a scan-only panel without them
+ * renders nothing.
  */
 @Component({
   selector: 'app-assistant-panel',
@@ -165,7 +167,7 @@ interface SpeechSession {
   schemas: [CUSTOM_ELEMENTS_SCHEMA],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
-    @if (status()?.speech; as speech) {
+    @if ((!scanOnly() || cardsOn()) && status()?.speech; as speech) {
       <section class="assistant" [attr.aria-label]="'person.assistant.title' | translate">
         @if (budget()?.warning) {
           <p class="budget">{{ 'person.assistant.budgetWarning' | translate: budgetParams() }}</p>
@@ -218,7 +220,7 @@ interface SpeechSession {
               (unavailable)="onMicUnavailable($event)"
             ></ag-voice-capture>
           }
-          @if (!front()) {
+          @if (cardsOn() && !front()) {
             <label class="scan-button" [class.disabled]="!canScan()">
               <input
                 type="file"
@@ -245,7 +247,7 @@ interface SpeechSession {
             </button>
           }
         </div>
-        @if (front(); as frontPhoto) {
+        @if (cardsOn() && front(); as frontPhoto) {
           <div class="scan">
             <figure class="scan-preview">
               <img [src]="frontPhoto.preview" [alt]="'person.assistant.scan.front' | translate" />
@@ -496,6 +498,8 @@ export class AssistantPanelComponent implements OnInit {
   private readonly preparing = signal(false);
   /** The uploads of the cards read so far: Save attaches each to the person (`cardUploads` on the form). */
   readonly cardUploadIds = signal<readonly string[]>([]);
+  /** Card scan is offered: the assistant is available and card storage is set up. */
+  protected readonly cardsOn = computed(() => this.status()?.cards === true);
   protected readonly canScan = computed(
     () => !this.sending() && !this.preparing() && !this.form().assistantBlocked(),
   );

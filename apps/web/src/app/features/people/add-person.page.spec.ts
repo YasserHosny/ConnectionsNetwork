@@ -321,6 +321,7 @@ describe('AddPersonPage', () => {
         reason: null,
         speech: { mode: 'browser', language: 'ar-EG', max_seconds: 59 },
         budget,
+        cards: true,
       };
     });
 
@@ -396,6 +397,7 @@ describe('AddPersonPage', () => {
           reason: null,
           speech: { mode: 'browser', language: 'ar-EG', max_seconds: 59 },
           budget,
+          cards: true,
         };
       });
 

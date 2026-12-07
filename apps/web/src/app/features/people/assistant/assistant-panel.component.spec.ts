@@ -29,6 +29,7 @@ const AVAILABLE: AssistantStatus = {
   reason: null,
   speech: { mode: 'browser', language: 'ar-EG', max_seconds: 59 },
   budget: BUDGET,
+  cards: true,
 };
 const LIMIT_MESSAGE = "The assistant has reached this month's limit. You can still fill the form by hand.";
 
@@ -1002,6 +1003,14 @@ describe('AssistantPanelComponent', () => {
       create();
 
       expect(frontInput()).toBeNull();
+    });
+
+    it('is not offered when card storage is not set up; voice add still is', () => {
+      assistant.nextStatus = of({ ...AVAILABLE, cards: false });
+      create();
+
+      expect(frontInput()).toBeNull();
+      expect(el().querySelector('app-assistant-panel textarea')).not.toBeNull();
     });
 
     it('shows a preview of the chosen photo, with an x and "Add the back"', async () => {

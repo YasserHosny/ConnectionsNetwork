@@ -49,9 +49,12 @@ class FakeGateway:
         return self.result
 
 
-def build_client(gateway: object | None, *, admin: bool = True) -> Iterator[TestClient]:
+def build_client(
+    gateway: object | None, *, admin: bool = True, storage: object | None = None
+) -> Iterator[TestClient]:
     app = create_app()
     app.dependency_overrides[get_gateway] = lambda: gateway
+    app.dependency_overrides[get_storage] = lambda: storage
     if admin:
         app.dependency_overrides[current_admin] = lambda: ADMIN
     yield TestClient(app)
@@ -94,7 +97,7 @@ def test_status_not_configured(client_admin: TestClient) -> None:
     r = client_admin.get("/api/v1/assistant/status")
 
     assert r.status_code == 200
-    assert r.json() == {"available": False, "reason": "not_configured"}
+    assert r.json() == {"available": False, "reason": "not_configured", "cards": False}
 
 
 def test_status_passes_gateway_mode_and_budget(
@@ -108,8 +111,29 @@ def test_status_passes_gateway_mode_and_budget(
         "reason": None,
         "speech": {"mode": "server", "language": "ar", "max_seconds": 59},
         "budget": {"used_usd": 2.5, "cap_usd": 10.0, "warning": True},
+        "cards": False,
     }
     assert fake_gateway.calls == [str(ADMIN.person_id)]
+
+
+def test_status_offers_cards_only_with_the_gateway_available_and_storage_configured(
+    fake_gateway: FakeGateway,
+) -> None:
+    (with_storage,) = build_client(fake_gateway, storage=object())
+    exhausted = FakeGateway(
+        GatewayStatus(
+            available=False,
+            speech_mode="browser",
+            language=None,
+            budget=Budget(used_usd=10.0, cap_usd=10.0, warning=True),
+        )
+    )
+    (used_up,) = build_client(exhausted, storage=object())
+    (no_gateway,) = build_client(None, storage=object())
+
+    assert with_storage.get("/api/v1/assistant/status").json()["cards"] is True
+    assert used_up.get("/api/v1/assistant/status").json()["cards"] is False
+    assert no_gateway.get("/api/v1/assistant/status").json()["cards"] is False
 
 
 def test_status_reports_an_exhausted_budget_as_unavailable_without_a_reason() -> None:
@@ -134,7 +158,7 @@ def test_status_gateway_down_is_unavailable_not_500(client_failing: TestClient) 
     r = client_failing.get("/api/v1/assistant/status")
 
     assert r.status_code == 200
-    assert r.json() == {"available": False, "reason": "unavailable"}
+    assert r.json() == {"available": False, "reason": "unavailable", "cards": False}
 
 
 def test_status_requires_admin(client_anon: TestClient) -> None:

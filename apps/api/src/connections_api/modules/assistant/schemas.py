@@ -56,15 +56,19 @@ class AssistantUnavailable(BaseModel):
 
     available: Literal[False] = False
     reason: Literal["not_configured", "unavailable"]
+    cards: Literal[False] = False
 
 
 class AssistantStatus(BaseModel):
-    """What the gateway reports. `available` is false when the budget is used up."""
+    """What the gateway reports. `available` is false when the budget is used up. `cards` is
+    whether card scan can be offered: the assistant is available and card storage is set up
+    (SUPABASE_STORAGE_KEY); voice add depends on `available` alone."""
 
     available: bool
     reason: None = None
     speech: Speech
     budget: Budget
+    cards: bool = False
 
 
 # --- person-draft (spec 8.2) -------------------------------------------------------------------

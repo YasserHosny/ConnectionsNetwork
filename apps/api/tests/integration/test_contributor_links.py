@@ -332,6 +332,24 @@ def test_contribute_creates_person_connected_to_contributor(
     ).fetchall() == [("linkedin", "https://linkedin.com/in/mona")]
 
 
+def test_contribute_accepts_just_met_strength(
+    admin: TestClient,
+    anon: TestClient,
+    contributor: UUID,
+    conn: psycopg.Connection[Any],
+) -> None:
+    link = create_link(admin, contributor)
+
+    response = contribute(anon, token_of(link["url"]), strength="just_met")
+
+    assert response.status_code == 201, response.text
+    a, b = sorted((UUID(response.json()["person_id"]), contributor))
+    assert conn.execute(
+        "select strength::text from connection where person_a = %s and person_b = %s",
+        (a, b),
+    ).fetchall() == [("just_met",)]
+
+
 def test_contribute_reuses_existing_tag_spelling(
     admin: TestClient,
     anon: TestClient,

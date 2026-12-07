@@ -115,10 +115,11 @@
     },
     "strength": {
       "label": "Connection strength",
-      "help": "Anyone you could message who would know who you are. People you met only once: weak.",
+      "help": "Anyone you could message who would know who you are. People you met only once: weak. Someone who only gave you a card, and may not know who you are: Just met.",
       "strong": "Strong",
       "normal": "Normal",
-      "weak": "Weak"
+      "weak": "Weak",
+      "just_met": "Just met"
     },
     "seniority": {
       "employee": "Employee",

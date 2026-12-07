@@ -102,12 +102,28 @@ supabase migration up --db-url "$SESSION_URL"
 ```
 
 Never run migrations from the deploy workflow and never through the transaction pooler (it does not
-keep session state). Verify: `supabase migration list --db-url "$SESSION_URL"` shows all nine
-migrations (`20261119000001` to `20261119000009`) as applied, locally and remotely, and:
+keep session state). Verify: `supabase migration list --db-url "$SESSION_URL"` shows all ten
+migrations (`20261119000001` to `20261207000001`) as applied, locally and remotely, and:
 
 ```sql
 select public.similarity('ahmed', 'ahmad');   -- a number, not an error
 ```
+
+**Upgrades after the first deploy: apply a new migration before the merge.** A release that adds a
+migration must have it applied and verified on the hosted database **before** the merge to `main`:
+the merge deploys the API at once, and the deploy workflow never runs migrations. Run
+`supabase migration up --db-url "$SESSION_URL"` as above, then `supabase migration list --db-url
+"$SESSION_URL"` and check the new version shows as applied remotely, and only then merge. The
+current example is `20261207000001_just_met_strength.sql` (the fourth strength, `just_met`): if the
+API goes live first, saving a `just_met` connection fails with HTTP 500 (the
+`::connection_strength` cast in `people/service.py` meets an enum value that does not exist yet).
+
+**Rollback: never to an image older than the release that added a stored value.** Once any
+`just_met` connection is saved, rolling the API back to an image older than the `just_met` release
+breaks search and paths for the whole network, not only for that person: `graph/loader.py` converts
+every stored strength through the `Strength` enum and raises on a value it does not know. After this
+release the rollback target must be this release or later. If a later release is bad, fix forward
+(or roll back to a release that already knows `just_met`); do not roll back past it.
 
 Smoke test **after step 9**, once the stack is up: signed in as the admin (aal2), open the app's tag
 field, or call `GET /api/v1/tags?kind=skill&q=a`, and expect 200 with a list; then, with a

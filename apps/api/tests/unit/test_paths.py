@@ -16,15 +16,26 @@ from connections_api.modules.graph.paths import (
 )
 from connections_api.modules.people.schemas import Strength
 
-S, N, W = Strength.strong, Strength.normal, Strength.weak
+S, N, W, J = Strength.strong, Strength.normal, Strength.weak, Strength.just_met
 
 
 def u(n: int) -> UUID:
     return UUID(int=n)
 
 
-def test_weights_are_strong_1_normal_2_weak_3() -> None:
-    assert WEIGHTS == {S: 1, N: 2, W: 3}
+def test_weights_are_strong_1_normal_2_weak_3_just_met_4() -> None:
+    assert WEIGHTS == {S: 1, N: 2, W: 3, J: 4}
+
+
+def test_a_route_only_through_just_met_is_found_at_cost_4() -> None:
+    result = shortest_paths_from(build_graph([(u(1), u(2), J)]), u(1))
+    assert result[u(2)] == PathResult(cost=4, path=[u(1), u(2)])
+
+
+def test_a_cheaper_route_beats_a_just_met_link() -> None:
+    graph = build_graph([(u(1), u(3), J), (u(1), u(2), S), (u(2), u(3), N)])
+    result = shortest_paths_from(graph, u(1))
+    assert result[u(3)] == PathResult(cost=3, path=[u(1), u(2), u(3)])
 
 
 def test_source_cost_zero() -> None:

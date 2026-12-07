@@ -106,6 +106,19 @@ def test_system_prompt_names_every_form_field_and_the_output_keys() -> None:
         assert key in SYSTEM_PROMPT, key
 
 
+def test_system_prompt_strength_rule_covers_just_met() -> None:
+    rule = SYSTEM_PROMPT.split("4. Strength:")[1].split("5. Skills:")[0]
+    assert "just_met" in rule
+    assert "card" in rule  # the card-only case
+    assert "weak for a slight one" in rule  # a single meeting stays weak
+    never_invent = SYSTEM_PROMPT.split("2. Never invent.")[1].split("3. Names:")[0]
+    assert "just_met" not in never_invent
+
+
+def test_system_prompt_asks_strength_with_four_choices() -> None:
+    assert "offer the four choices" in SYSTEM_PROMPT
+
+
 def test_system_prompt_names_every_tier_name() -> None:
     for name in ("name", "strength", "profession", "skills", "phone", "whatsapp", "email"):
         assert name in SYSTEM_PROMPT, name

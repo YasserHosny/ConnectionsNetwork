@@ -254,7 +254,7 @@ def test_a_case_added_since_the_run_is_unmeasured_and_named(
     no_network(monkeypatch)
     assert regrade.main([str(path), "--cases", str(cases)]) == 0
     after = load(path)
-    assert after["case_ids"] == [str(i) for i in range(1, 21)]  # the run's, unchanged
+    assert after["case_ids"] == [str(i) for i in range(1, 22)]  # the run's, unchanged
     assert after["regraded"]["added"] == ["added-1", "added-2"]
     assert after["regraded"]["unmeasured"] == ["added-1"]  # added-2 has nothing to grade
     rows = report.summarise(after).extraction.values()

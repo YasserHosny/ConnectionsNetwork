@@ -28,6 +28,8 @@
 #
 # Cases 18-20 are not in the spec: spoken emails written the way browser speech (ar-EG) heard the
 # owner on 2026-12-05 (case 18 is that transcript of case 13, verbatim).
+#
+# Case 21 is not in the spec either: a person met only through their card is just_met (2026-12-07).
 
 vocabulary:
   skills:
@@ -119,7 +121,7 @@ cases:
     start_from: "3"
     # JUDGEMENT: the reply to case 3 asks strength then profession (the prompt's order, at most
     # two things), which is what "مش عارف بيشتغل إيه" answers.
-    history_reply: "علاقتك بيه إيه: قوية ولا عادية ولا ضعيفة؟ وبيشتغل إيه؟"
+    history_reply: "علاقتك بيه إيه: قوية ولا عادية ولا ضعيفة ولا عابرة؟ وبيشتغل إيه؟"
     # Carried in from case 3 (no key): nameAr.
     expect:
       nameLatin: empty
@@ -553,3 +555,28 @@ cases:
         - {kind: email, value: "mona.hassan@yahoo.com"}
     declined: []
     reply_asks: []
+
+  - id: "21"
+    say: "ضيف حسن، ادّاني الكارت بتاعه بس ومش متأكد إنه فاكرني."
+    # Only the card, and the admin is not sure the person remembers them: just_met, never weak.
+    expect:
+      nameAr: [حسن]
+      nameLatin: empty
+      strength: [just_met]
+      connectionNote: empty
+      headline: empty
+      organization: empty
+      profession: empty
+      seniority: empty
+      availableFor: empty
+      city: empty
+      country: empty
+      adminNotes: empty
+      skills: empty
+      industries: empty
+      socialLinks: empty
+      contacts: empty
+    declined: []
+    reply_asks: []
+    # The admin already said how close they are ("not sure they remember me"): never ask it again.
+    reply_not_asks: [strength]

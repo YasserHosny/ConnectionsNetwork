@@ -62,6 +62,58 @@ def test_complete_sends_person_add_and_bearer_key() -> None:
     assert result.budget.warning is False
 
 
+def test_complete_sends_the_given_use_case_and_content_blocks() -> None:
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return json_response(200, {"output": {"changes": {}}, "model": "m", "budget": BUDGET})
+
+    blocks = [
+        {"type": "image", "media_type": "image/jpeg", "data": "AAAA"},
+        {"type": "text", "text": "mode: add"},
+    ]
+    client_for(handler).complete(
+        end_user_id="person-1",
+        system="sys",
+        context=None,
+        messages=[{"role": "user", "content": blocks}],
+        output_schema={"type": "object"},
+        use_case="person_scan",
+    )
+
+    (req,) = seen
+    body = json.loads(req.content)
+    assert body["use_case"] == "person_scan"
+    assert body["messages"] == [{"role": "user", "content": blocks}]
+    assert "context" not in body
+
+
+def test_status_and_transcribe_stay_on_person_add() -> None:
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        if request.url.path == "/v1/status":
+            return json_response(
+                200,
+                {
+                    "speech": {"mode": "browser", "language": None},
+                    "available": True,
+                    "budget": {**BUDGET, "exhausted": False},
+                },
+            )
+        return json_response(200, {"text": "t", "budget": BUDGET})
+
+    gateway = client_for(handler)
+    gateway.status("person-1")
+    gateway.transcribe(end_user_id="person-1", audio=b"a", mime="audio/webm", language=None)
+
+    status_req, speech_req = seen
+    assert status_req.url.params["use_case"] == "person_add"
+    assert b'name="use_case"\r\n\r\nperson_add' in speech_req.content
+
+
 def test_status_reads_mode_language_availability_and_budget() -> None:
     seen: list[httpx.Request] = []
 

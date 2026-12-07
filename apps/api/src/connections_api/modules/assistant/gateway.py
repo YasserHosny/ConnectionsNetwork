@@ -27,6 +27,8 @@ from connections_api.modules.assistant.schemas import (
 
 logger = logging.getLogger(__name__)
 
+# The voice-add use case: status and speech always use it; complete() takes another by name
+# (person_scan for a card).
 USE_CASE = "person_add"
 TIMEOUT_SECONDS = 45.0
 
@@ -136,12 +138,14 @@ class GatewayClient:
         end_user_id: str,
         system: str,
         context: str | None,
-        messages: list[dict[str, str]],
+        messages: list[dict[str, Any]],
         output_schema: dict[str, Any],
+        use_case: str = USE_CASE,
     ) -> GatewayResult:
-        # No model or effort: the gateway's use case config decides both.
+        # No model or effort: the gateway's use case config decides both. A message's content
+        # is a string, or (the last user message only) a list of text and image blocks.
         payload: dict[str, Any] = {
-            "use_case": USE_CASE,
+            "use_case": use_case,
             "end_user_id": end_user_id,
             "system": system,
             "messages": messages,

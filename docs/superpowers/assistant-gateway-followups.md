@@ -317,12 +317,11 @@ Plan: `docs/superpowers/plans/2026-12-03-voice-add.md`. Turning it on:
   first name). Cost if wrong: an email to fix by hand, flagged in the reply.
 - **V15, Just met strength (2026-12-07, owner's decision).** The card-scan design set a fourth
   connection strength `just_met` (spec §3) for contacts where "I have their details, but they may
-  not know who I am" — card givers only. The voice trial measured it on 21 written Egyptian Arabic
-  and English cases, using two Sonnet 5.5 medium runs. Both scored 98.1% field accuracy (required
-  94.1%), 0 invented values, and replies ok 100% and 95.2%. New case 21 (a contact who gave a card
-  and may not remember) set strength correctly in both runs. The only failure is case 3 (a lone
-  first name), unchanged. Trial cost about $0.19. Cost if wrong: a contact's strength is left
-  unset where the owner did set it.
+  not know who I am" — card givers only. The voice trial measured it on 21 written cases, using
+  two Sonnet 5.5 medium runs. Both scored 98.1% field accuracy (required 94.1%), 0 invented
+  values, and replies ok 100% and 95.2%. Case 21 set strength correctly in both runs. The only
+  failure is case 3 (a lone first name), unchanged. Trial cost about $0.19. Cost if wrong: a
+  contact's strength is left unset where the owner did set it.
 
 ### Turned on in production (2026-12-05)
 

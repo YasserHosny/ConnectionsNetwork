@@ -393,21 +393,21 @@ React or plain pages.
 ### 8.1 What the admin sees
 
 ```
-┌───────────────────────────────────────────────────┐
-│ Add person                                        │
-│ ┌───────────────────────────────────────────────┐ │
+┌──────────────────────────────────────────────────────┐
+│ Add person                                          │
+│ ┌────────────────────────────────────────────────┐ │
 │ │ 🎤  "ده أحمد سمير، مهندس backend في فودافون…" │ │  ← live text, editable
 │ │                                   [Send ➤]    │ │
 │ │ 💬 How close are you: strong, normal, weak,  │ │  ← assistant reply (text)
 │ │    or just met? His phone number?             │ │
-│ └───────────────────────────────────────────────┘ │
+│ └────────────────────────────────────────────────┘ │
 │ Name (Arabic):  أحمد سمير           ● filled      │  ← fields the assistant changed
 │ Profession:     مهندس برمجيات       ● filled      │     are marked until edited
 │ Organization:   فودافون             ● filled      │
 │ Skills:         Backend · Python (new)            │  ← "new" = not yet in the network
-│ Strength:       ○ strong ○ normal ○ weak ○ just  │
+│ Strength:       ○ strong ○ normal ○ weak ○ just met │
 │                                        [Save]     │
-└───────────────────────────────────────────────────┘
+└──────────────────────────────────────────────────────┘
 ```
 
 - **Where.** The panel is on `/add` only, for the admin only. It is hidden when the gateway is not

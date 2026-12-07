@@ -154,9 +154,16 @@ more.
   It has a **strength**, an optional note on how they know each other, and a
   record of who created it.
   - **What counts as knowing someone:** anyone you could send a message to who
-    would know who you are. People you only met once are added as *weak*. The
-    add form shows this definition so every contributor uses the same scale.
-  - Strength levels: strong / normal / weak / just_met.
+    would know who you are (or probably would). People you only met once are
+    added as *weak*. The add form shows this definition so every contributor
+    uses the same scale.
+  - Strength levels:
+    - **strong:** Know them well.
+    - **normal:** Mutual, friendly connection.
+    - **weak:** One meeting or a distant connection.
+    - **just_met:** I have their details, but they may not know who I am (card
+      givers only). Valid route but most expensive. A single meeting stays
+      *weak*.
 - **Account:** login credentials tied to exactly one Person (v0.3 for Members;
   the admin has one from v0.1).
 - **Contributor link:** a personal, revocable, expiring link the admin

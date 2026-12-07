@@ -460,15 +460,27 @@ def confirm_person(conn: Conn, person_id: UUID) -> PersonOut:
     return get_person_or_404(conn, person_id)
 
 
-def delete_person(conn: Conn, ctx: AdminContext, person_id: UUID) -> None:
-    """Delete a person and everything stored about them (every reference cascades)."""
+def delete_person(conn: Conn, ctx: AdminContext, person_id: UUID) -> list[str]:
+    """Delete a person and everything stored about them (every reference cascades).
+
+    Returns the `upload_prefix` of each of their cards, whose objects the caller deletes once
+    this transaction has committed (the rows cascade; the bucket does not). A merged-in card's
+    objects sit under the dropped person's folder, so the prefixes are read from the rows, never
+    rebuilt from `person_id`. The person row is locked first: a card being attached meanwhile
+    then waits and fails its foreign key, rather than cascading away unseen by this list.
+    """
     if person_id == ctx.person_id:
         raise CannotDeleteSelfError()
-    if (
-        conn.execute("delete from person where id = %s returning id", (person_id,)).fetchone()
-        is None
-    ):
+    if _row(conn, "select 1 from person where id = %s for update", (person_id,)) is None:
         raise NotFoundError()
+    prefixes = [
+        row[0]
+        for row in conn.execute(
+            "select upload_prefix from person_card where person_id = %s", (person_id,)
+        )
+    ]
+    conn.execute("delete from person where id = %s", (person_id,))
+    return prefixes
 
 
 # -- connections --------------------------------------------------------------------------------

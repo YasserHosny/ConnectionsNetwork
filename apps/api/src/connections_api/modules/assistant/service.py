@@ -171,11 +171,15 @@ def _guard_card_changes(
     fields were dropped for being invalid once merged.
 
     - Admin notes are never lost: see `_merge_notes`; a scan never clears them.
-    - Update mode: list fields keep every existing item; strength is never changed.
-    - Add mode: strength is `just_met` unless the draft or the admin already set one.
+    - Update mode: a scan fills or replaces, never removes (spec 4.1): no field is cleared, list
+      fields keep every existing item, and strength and the connection note are never changed.
+    - Add mode: the admin's strength stands; otherwise it is the draft's, or `just_met`.
     - Strength is never set for a person connected to someone other than the admin.
     """
-    changes = dict(changes)
+    if mode == "update":
+        changes = {k: v for k, v in changes.items() if v is not None}
+    else:
+        changes = dict(changes)
     dropped = 0
     if form.adminNotes and "adminNotes" in changes:
         returned = changes["adminNotes"]
@@ -191,6 +195,7 @@ def _guard_card_changes(
 
     if mode == "update":
         changes.pop("strength", None)
+        changes.pop("connectionNote", None)
         for name in ("contacts", "socialLinks", "skills", "industries"):
             if name not in changes:
                 continue
@@ -204,11 +209,10 @@ def _guard_card_changes(
                 del changes[name]
             else:
                 changes[name] = merged
-    else:
-        if changes.get("strength") is None:
-            changes.pop("strength", None)  # never cleared by a card
-            if form.strength is None:
-                changes["strength"] = Strength.just_met.value
+    elif form.strength is not None:
+        changes.pop("strength", None)  # a scan never overwrites the admin's choice
+    elif changes.get("strength") is None:
+        changes["strength"] = Strength.just_met.value
 
     if not form.connectedToAdmin:
         changes.pop("strength", None)

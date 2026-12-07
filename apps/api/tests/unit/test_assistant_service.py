@@ -382,6 +382,12 @@ def test_add_mode_never_clears_strength() -> None:
     assert "strength" not in r.changes
 
 
+def test_add_mode_keeps_a_strength_the_admin_already_chose_over_the_drafts() -> None:
+    r, _ = run_card(changes_of(strength="weak", city="Cairo"), form={"strength": "strong"})
+
+    assert r.changes == {"city": "Cairo"}
+
+
 def test_add_mode_sets_no_strength_when_connected_to_someone_else() -> None:
     r, _ = run_card(changes_of(strength="strong", city="Cairo"), form={"connectedToAdmin": False})
 
@@ -403,6 +409,32 @@ def test_update_mode_never_clears_strength() -> None:
     )
 
     assert r.changes == {}
+
+
+def test_update_mode_never_clears_a_saved_field() -> None:
+    r, _ = run_card(
+        {
+            "changes": {"profession": "Engineer"},
+            "cleared": ["city", "headline", "seniority", "availableFor", "contacts", "adminNotes"],
+            "reply": "",
+            "declined": [],
+        },
+        form={
+            "city": "Cairo",
+            "headline": "Lead",
+            "seniority": "manager",
+            "availableFor": ["freelance"],
+        },
+        mode="update",
+    )
+
+    assert r.changes == {"profession": "Engineer"}
+
+
+def test_update_mode_drops_a_connection_note() -> None:
+    r, _ = run_card(changes_of(connectionNote="Met at a fair", city="Cairo"), mode="update")
+
+    assert r.changes == {"city": "Cairo"}
 
 
 # The merge guard: a scan never loses the admin's notes or (in update mode) list items.

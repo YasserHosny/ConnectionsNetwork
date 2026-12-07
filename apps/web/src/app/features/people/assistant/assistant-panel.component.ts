@@ -496,6 +496,8 @@ export class AssistantPanelComponent implements OnInit {
   protected readonly back = signal<PreparedCardPhoto | null>(null);
   /** A chosen photo is being resized. */
   private readonly preparing = signal(false);
+  /** Counts the photos taken away: a photo still being prepared when one is, is dropped. */
+  private removals = 0;
   /** The uploads of the cards read so far: Save attaches each to the person (`cardUploads` on the form). */
   readonly cardUploadIds = signal<readonly string[]>([]);
   /** Card scan is offered: the assistant is available and card storage is set up. */
@@ -708,10 +710,12 @@ export class AssistantPanelComponent implements OnInit {
     this.errorKey.set(null);
     this.preparing.set(true);
     const conversation = this.conversation;
+    const removals = this.removals;
     prepareCardPhoto(file).then(
       (photo) => {
         this.preparing.set(false);
-        if (conversation !== this.conversation) return;
+        // A photo taken away meanwhile makes this one stale: a back would land on the next front.
+        if (conversation !== this.conversation || removals !== this.removals) return;
         (side === 'front' ? this.front : this.back).set(photo);
       },
       (failure: unknown) => {
@@ -724,8 +728,12 @@ export class AssistantPanelComponent implements OnInit {
     );
   }
 
-  /** Takes a photo away; taking the front away leaves the back (if any) as the front. */
+  /**
+   * Takes a photo away; taking the front away leaves the back (if any) as the front. A photo still
+   * being prepared is dropped when it arrives (`removals`), so it never joins a later front.
+   */
   protected removePhoto(side: 'front' | 'back'): void {
+    this.removals++;
     if (side === 'front') {
       this.front.set(this.back());
       this.back.set(null);

@@ -1069,6 +1069,30 @@ describe('AssistantPanelComponent', () => {
       expect(form().cardUploads()).toEqual(['up-1']);
     });
 
+    it('a back still being prepared when the front is taken away is dropped, not kept for the next front', async () => {
+      create();
+      await scanned();
+
+      const files = new DataTransfer();
+      files.items.add(await photo('back.png'));
+      backInput()!.files = files.files;
+      backInput()!.dispatchEvent(new Event('change'));
+      (el().querySelector('app-assistant-panel .scan-preview button.remove') as HTMLButtonElement).click();
+      fixture.detectChanges();
+      // The scan button stays disabled until the back's preparation has finished.
+      expect(frontInput()!.disabled).toBeTrue();
+      for (let i = 0; i < 200 && frontInput()!.disabled; i++) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        fixture.detectChanges();
+      }
+      expect(previews().length).toBe(0);
+
+      await scanned();
+      expect(previews().length).toBe(1);
+      read();
+      expect(assistant.scanCard.calls.mostRecent().args[2]).toBeNull();
+    });
+
     it('names each x by its side, so a screen reader can tell them apart', async () => {
       create();
       await scanned();

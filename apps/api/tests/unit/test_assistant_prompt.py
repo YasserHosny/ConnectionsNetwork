@@ -109,10 +109,38 @@ def test_system_prompt_names_every_form_field_and_the_output_keys() -> None:
 def test_system_prompt_strength_rule_covers_just_met() -> None:
     rule = SYSTEM_PROMPT.split("4. Strength:")[1].split("5. Skills:")[0]
     assert "just_met" in rule
-    assert "card" in rule  # the card-only case
+    assert "card" in rule  # only a card from the person: just_met
     assert "weak for a slight one" in rule  # a single meeting stays weak
     never_invent = SYSTEM_PROMPT.split("2. Never invent.")[1].split("3. Names:")[0]
     assert "just_met" not in never_invent
+
+
+# Rule 2 as it stood when its wording was measured (2026-12-06). Any note added to it made the
+# model drop stated values elsewhere, so it is pinned byte for byte.
+RULE_2 = (
+    " This rule comes before every other. Every value must come from what the admin said. Do not"
+    " add a skill, an industry, a seniority, an availableFor value, a country, a contact or a note"
+    " that was not stated. A choice or list value is set only by the statements that its"
+    " definition above or the rules below name, never from what is typical for a job, a trade or"
+    " a company. When you are not sure, leave the field alone. You may ask about a required or"
+    " important field instead.\n"
+)
+
+
+def test_system_prompt_rule_2_is_unchanged() -> None:
+    assert SYSTEM_PROMPT.split("2. Never invent.")[1].split("3. Names:")[0] == RULE_2
+
+
+def test_system_prompt_rule_4_is_mains_wording_for_just_met() -> None:
+    # Rule 4 is main's text. A secondhand-contact clause added to it stopped the model filling a
+    # lone first name (trial cases 14 and 22: 5/5 on main's prompt, 1/5 and 0/5 with the clause).
+    rule = SYSTEM_PROMPT.split("4. Strength:")[1].split("5. Skills:")[0]
+    assert "only got the person's card" in rule  # just_met, first trigger
+    assert "may not know who the admin is" in rule  # just_met, second trigger
+    assert "A single meeting stays weak." in rule
+    assert "weak for a slight one" in rule
+    assert "someone else passed on" not in rule
+    assert "would know who the admin is" not in rule
 
 
 def test_system_prompt_asks_strength_with_four_choices() -> None:

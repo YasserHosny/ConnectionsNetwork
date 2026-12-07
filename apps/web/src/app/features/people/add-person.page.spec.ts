@@ -16,7 +16,7 @@ import {
   loadCatalogues,
 } from '../../testing/test-helpers';
 import { AddPersonPage } from './add-person.page';
-import type { AssistantStatus, PersonDraftResponse } from './assistant/assistant.model';
+import type { AssistantStatus, CardDraftResponse, PersonDraftResponse } from './assistant/assistant.model';
 import { AssistantService } from './assistant/assistant.service';
 
 function createdPerson(id: string, duplicates: CreatePersonResponse['possible_duplicates'] = []) {
@@ -29,7 +29,7 @@ describe('AddPersonPage', () => {
   let drafts: DraftStore;
   let navigate: jasmine.Spy;
   let assistantStatus: AssistantStatus;
-  let assistant: { status: jasmine.Spy; draft: jasmine.Spy; transcribe: jasmine.Spy };
+  let assistant: { status: jasmine.Spy; draft: jasmine.Spy; transcribe: jasmine.Spy; scanCard: jasmine.Spy };
 
   const el = () => fixture.nativeElement as HTMLElement;
   const nameInput = () => el().querySelector('[formcontrolname="nameLatin"]') as HTMLInputElement;
@@ -54,6 +54,7 @@ describe('AddPersonPage', () => {
       status: jasmine.createSpy('status').and.callFake((): Observable<AssistantStatus> => of(assistantStatus)),
       draft: jasmine.createSpy('draft'),
       transcribe: jasmine.createSpy('transcribe'),
+      scanCard: jasmine.createSpy('scanCard'),
     };
     TestBed.configureTestingModule({
       providers: [
@@ -320,6 +321,7 @@ describe('AddPersonPage', () => {
         reason: null,
         speech: { mode: 'browser', language: 'ar-EG', max_seconds: 59 },
         budget,
+        cards: true,
       };
     });
 
@@ -360,6 +362,227 @@ describe('AddPersonPage', () => {
       expect(request.utterance).toBe('Omar');
       expect(request.history).toEqual([]);
       expect(request.declined).toEqual([]);
+    });
+
+    describe('a scanned card', () => {
+      const frontInput = () => el().querySelector('app-assistant-panel input.scan-front') as HTMLInputElement;
+      const cardDraft = (uploadId: string): CardDraftResponse => ({
+        changes: {},
+        reply: 'Read the card.',
+        declined: [],
+        new_skills: [],
+        budget,
+        card_upload_id: uploadId,
+      });
+
+      async function scan(): Promise<void> {
+        const canvas = new OffscreenCanvas(40, 25);
+        canvas.getContext('2d')!.fillRect(0, 0, 40, 25);
+        const file = new File([await canvas.convertToBlob({ type: 'image/png' })], 'card.png', { type: 'image/png' });
+        const files = new DataTransfer();
+        files.items.add(file);
+        frontInput().files = files.files;
+        frontInput().dispatchEvent(new Event('change'));
+        for (let i = 0; i < 200 && !el().querySelector('.scan-preview img'); i++) {
+          await new Promise((resolve) => setTimeout(resolve, 10));
+          fixture.detectChanges();
+        }
+        (el().querySelector('app-assistant-panel button.read-card') as HTMLButtonElement).click();
+        fixture.detectChanges();
+      }
+
+      beforeEach(() => {
+        assistantStatus = {
+          available: true,
+          reason: null,
+          speech: { mode: 'browser', language: 'ar-EG', max_seconds: 59 },
+          budget,
+          cards: true,
+        };
+      });
+
+      it('is attached to the person once saved, once per scan, one after the other', async () => {
+        assistant.scanCard.and.returnValues(of(cardDraft('up-1')), of(cardDraft('up-2')));
+        open();
+        await scan();
+        await scan();
+
+        fillAndSubmit();
+        http.expectOne('/api/v1/people').flush(createdPerson('new-1'));
+        await settle();
+
+        const first = http.expectOne('/api/v1/people/new-1/cards');
+        expect(first.request.method).toBe('POST');
+        expect(first.request.body).toEqual({ upload_id: 'up-1' });
+        http.expectNone('/api/v1/people/new-1/cards');
+        expect(navigate).not.toHaveBeenCalled();
+        first.flush({ id: 'c-1' });
+        await settle();
+
+        const second = http.expectOne('/api/v1/people/new-1/cards');
+        expect(second.request.body).toEqual({ upload_id: 'up-2' });
+        second.flush({ id: 'c-2' });
+        await settle();
+
+        expect(navigate).toHaveBeenCalledTimes(1);
+        expect(navigate).toHaveBeenCalledWith('/people/new-1', { state: { justAdded: true } });
+      });
+
+      async function reload(): Promise<void> {
+        fixture.destroy();
+        open();
+        await settle();
+      }
+
+      it('a card read before a reload is still attached when the restored draft is saved', async () => {
+        assistant.scanCard.and.returnValue(of(cardDraft('up-1')));
+        open();
+        await scan();
+
+        await reload();
+        fillAndSubmit();
+        http.expectOne('/api/v1/people').flush(createdPerson('new-1'));
+        await settle();
+
+        expect(http.expectOne('/api/v1/people/new-1/cards').request.body).toEqual({ upload_id: 'up-1' });
+        expect(drafts.load('add-person')).toBeNull();
+      });
+
+      it('Retry of a save that failed before a reload attaches the card too', async () => {
+        assistant.scanCard.and.returnValue(of(cardDraft('up-1')));
+        open();
+        await scan();
+        fillAndSubmit();
+        http.expectOne('/api/v1/people').error(new ProgressEvent('error'));
+        await settle();
+
+        await reload();
+        (el().querySelector('button.retry') as HTMLButtonElement).click();
+        http.expectOne('/api/v1/people').flush(createdPerson('new-1'));
+        await settle();
+
+        expect(http.expectOne('/api/v1/people/new-1/cards').request.body).toEqual({ upload_id: 'up-1' });
+      });
+
+      it('discarding the restored draft drops its card', async () => {
+        assistant.scanCard.and.returnValue(of(cardDraft('up-1')));
+        open();
+        await scan();
+        await reload();
+
+        (el().querySelector('button.discard') as HTMLButtonElement).click();
+        await settle();
+        fillAndSubmit();
+        http.expectOne('/api/v1/people').flush(createdPerson('new-1'));
+        await settle();
+
+        http.expectNone('/api/v1/people/new-1/cards');
+      });
+
+      it('a draft whose cards were read on another page attaches none of them', async () => {
+        drafts.save('add-person', {
+          nameLatin: 'Sara Draft',
+          strength: 'strong',
+          cardUploads: ['up-9'],
+          cardUploadsFor: 'edit-person:p-1',
+        });
+        open();
+
+        el().querySelector('form')?.dispatchEvent(new Event('submit'));
+        http.expectOne('/api/v1/people').flush(createdPerson('new-1'));
+        await settle();
+
+        http.expectNone('/api/v1/people/new-1/cards');
+      });
+
+      it('nothing is attached when no card was scanned', async () => {
+        open();
+
+        fillAndSubmit();
+        http.expectOne('/api/v1/people').flush(createdPerson('new-1'));
+        await settle();
+
+        http.expectNone('/api/v1/people/new-1/cards');
+        expect(navigate).toHaveBeenCalledWith('/people/new-1', { state: { justAdded: true } });
+      });
+
+      it('a card that cannot be attached still leaves the person saved, and says so on their page', async () => {
+        assistant.scanCard.and.returnValues(of(cardDraft('up-1')), of(cardDraft('up-2')));
+        open();
+        await scan();
+        await scan();
+
+        fillAndSubmit();
+        http.expectOne('/api/v1/people').flush(createdPerson('new-1'));
+        await settle();
+        http
+          .expectOne('/api/v1/people/new-1/cards')
+          .flush({ code: 'internal_error', message: 'x' }, { status: 500, statusText: 'x' });
+        await settle();
+        // The next one is still tried.
+        http.expectOne('/api/v1/people/new-1/cards').flush({ id: 'c-2' });
+        await settle();
+
+        expect(navigate).toHaveBeenCalledWith('/people/new-1', { state: { justAdded: true, cardAttachFailed: true } });
+      });
+
+      it('with possible duplicates the page stays and shows that the card was not attached', async () => {
+        assistant.scanCard.and.returnValue(of(cardDraft('up-1')));
+        open();
+        await scan();
+
+        fillAndSubmit();
+        http
+          .expectOne('/api/v1/people')
+          .flush(createdPerson('new-1', [{ person_id: 'old-1', display_name: 'Sara A.', matched_on: 'phone' }]));
+        await settle();
+        http.expectOne('/api/v1/people/new-1/cards').error(new ProgressEvent('error'));
+        await settle();
+
+        expect(navigate).not.toHaveBeenCalled();
+        expect(el().querySelector('.attach-failed')?.textContent).toContain(
+          "The person was saved, but the card wasn't attached. Try again from their page.",
+        );
+      });
+
+      it('with possible duplicates the card is attached before the page shows them', async () => {
+        assistant.scanCard.and.returnValue(of(cardDraft('up-1')));
+        open();
+        await scan();
+
+        fillAndSubmit();
+        http
+          .expectOne('/api/v1/people')
+          .flush(createdPerson('new-1', [{ person_id: 'old-1', display_name: 'Sara A.', matched_on: 'phone' }]));
+        await settle();
+        http.expectOne('/api/v1/people/new-1/cards').flush({ id: 'c-1' });
+        await settle();
+
+        expect(el().querySelector('.duplicates')).not.toBeNull();
+        expect(el().querySelector('.attach-failed')).toBeNull();
+      });
+
+      it('the next person starts without the last one\'s card', async () => {
+        assistant.scanCard.and.returnValue(of(cardDraft('up-1')));
+        open();
+        await scan();
+        fillAndSubmit();
+        http
+          .expectOne('/api/v1/people')
+          .flush(createdPerson('new-1', [{ person_id: 'old-1', display_name: 'Sara A.', matched_on: 'phone' }]));
+        await settle();
+        http.expectOne('/api/v1/people/new-1/cards').flush({ id: 'c-1' });
+        await settle();
+        (el().querySelector('button.add-another') as HTMLButtonElement).click();
+        await settle();
+
+        fillAndSubmit();
+        http.expectOne('/api/v1/people').flush(createdPerson('new-2'));
+        await settle();
+
+        http.expectNone('/api/v1/people/new-2/cards');
+        expect(navigate).toHaveBeenCalledWith('/people/new-2', { state: { justAdded: true } });
+      });
     });
   });
 });

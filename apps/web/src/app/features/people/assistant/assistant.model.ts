@@ -26,6 +26,8 @@ export interface AssistantStatus {
   reason: 'not_configured' | 'unavailable' | null;
   speech?: AssistantSpeech;
   budget?: Budget;
+  /** Card scan can be offered: the assistant is available and card storage is set up. */
+  cards?: boolean;
 }
 
 /** The form as the assistant sees it: the person form, with who it is connected to reduced to a flag. */
@@ -59,14 +61,26 @@ export interface AssistantFormHost {
   /**
    * Applies a turn's changes; false (nothing applied) while `assistantBlocked()`. `sent` is the
    * form as it was when the turn was sent: a field the admin has changed since keeps their edit.
+   * `update` (a card scanned for a person who exists) adds to the lists instead of replacing them
+   * and never changes the strength.
    */
-  applyAssistantChanges(changes: AssistantChanges, newSkills: readonly string[], sent?: PersonFormValue): boolean;
+  applyAssistantChanges(
+    changes: AssistantChanges,
+    newSkills: readonly string[],
+    sent?: PersonFormValue,
+    mode?: AssistantMode,
+  ): boolean;
   /** The form may not be changed now (a save in flight or done, or a locked create). */
   readonly assistantBlocked: Signal<boolean>;
   /** A failed create is locked: the form waits for Try again or Start over. */
   readonly assistantLocked: Signal<boolean>;
   /** Bumped each time the form is reset (Discard, Start over): the conversation starts again. */
   readonly assistantResets: Signal<number>;
+  /**
+   * The ids of the card uploads the assistant has read (`card_upload_id`), in order, for the page
+   * to attach to the person once Save succeeds. Empty after a reset.
+   */
+  cardUploads(): readonly string[];
 }
 
 export interface PersonDraftRequest {
@@ -82,6 +96,22 @@ export interface PersonDraftResponse {
   declined: string[];
   new_skills: string[];
   budget: Budget;
+}
+
+/** `add`: a new person; `update`: a person that exists (lists only grow, strength never changes). */
+export type AssistantMode = 'add' | 'update';
+
+/** `POST /assistant/card-draft`: the JSON part (`payload`) sent beside the photos. */
+export interface CardDraftRequest {
+  form: AssistantForm;
+  history: AssistantTurn[];
+  declined: DeclinableField[];
+  mode: AssistantMode;
+}
+
+/** A person-draft answer plus the id of the stored upload, which Save attaches to the person. */
+export interface CardDraftResponse extends PersonDraftResponse {
+  card_upload_id: string;
 }
 
 export interface TranscribeResponse {

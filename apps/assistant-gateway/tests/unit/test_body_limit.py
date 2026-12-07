@@ -9,6 +9,7 @@ without one as soon as it passes the cap.
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import os
 from collections.abc import Iterator
@@ -169,9 +170,10 @@ def test_an_upload_at_the_audio_cap_still_reaches_the_route(app_client: TestClie
 
 
 def test_an_oversized_llm_body_is_refused(app_client: TestClient) -> None:
+    limit = llm_body_limit(app_client.app.state.config)  # type: ignore[attr-defined]
     r = app_client.post(
         "/v1/llm/messages",
-        content=b'{"system": "' + b"x" * (2 * MiB) + b'"}',
+        content=b'{"system": "' + b"x" * limit + b'"}',
         headers={"Content-Type": "application/json"},
     )
     assert r.status_code == 413
@@ -200,9 +202,46 @@ def test_the_largest_allowed_llm_text_fits_however_it_is_encoded(app_client: Tes
 def test_the_llm_cap_follows_the_largest_max_input_chars(tmp_path: Path) -> None:
     from assistant_gateway.settings import get_settings
 
-    config = load_config(get_settings().ag_config_path, os.environ)
-    assert llm_body_limit(config) == 1 * MiB  # the floor: 20 000 chars need far less
-    source = get_settings().ag_config_path.read_text()
+    # Text only: the fixture's use case that takes images is turned off here.
+    source = get_settings().ag_config_path.read_text().replace("max_images: 2", "max_images: 0")
+    text_only = tmp_path / "text.yaml"
+    text_only.write_text(source)
+    assert llm_body_limit(load_config(text_only, os.environ)) == 1 * MiB  # the floor
     big = tmp_path / "big.yaml"
     big.write_text(source.replace("max_input_chars: 50", "max_input_chars: 200000"))
     assert llm_body_limit(load_config(big, os.environ)) == 12 * 200_000 + 256 * 1024
+
+
+def test_the_llm_cap_leaves_room_for_the_images_of_the_largest_use_case(tmp_path: Path) -> None:
+    from assistant_gateway.settings import get_settings
+
+    config = load_config(get_settings().ag_config_path, os.environ)
+    cases = [c for a in config.apps.values() for c in a.use_cases.values()]
+    needed = max(c.max_input_chars * 12 + c.max_images * c.max_image_bytes * 4 // 3 for c in cases)
+    assert any(c.max_images for c in cases)  # the fixture has a use case that takes images
+    assert llm_body_limit(config) >= needed + 256 * 1024
+    # Raising one use case's image allowance raises the cap with it.
+    source = get_settings().ag_config_path.read_text()
+    big = tmp_path / "big.yaml"
+    more = "max_images: 4\n        max_image_bytes: 4000000"
+    big.write_text(source.replace("max_images: 2", more))
+    assert llm_body_limit(load_config(big, os.environ)) >= 4 * 4_000_000 * 4 // 3
+
+
+def test_two_images_at_the_byte_cap_reach_the_route(app_client: TestClient) -> None:
+    # Two 1 500 000-byte images base64-encoded, plus text: under the cap, so the route runs
+    # (and, with no app key, answers 401).
+    data = base64.b64encode(b"\0" * 1_500_000).decode()
+    image = {"type": "image", "media_type": "image/jpeg", "data": data}
+    body = {
+        "use_case": "scan",
+        "end_user_id": "u",
+        "system": "s",
+        "messages": [{"role": "user", "content": [{"type": "text", "text": "x"}, image, image]}],
+    }
+    r = app_client.post(
+        "/v1/llm/messages",
+        content=json.dumps(body).encode(),
+        headers={"Content-Type": "application/json"},
+    )
+    assert r.status_code == 401

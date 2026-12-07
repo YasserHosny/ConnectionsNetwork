@@ -117,6 +117,12 @@ def _seed_every_table(conn: psycopg.Connection[Any], network: NetworkFixture) ->
         " values (%s, 'admin', %s, %s, repeat('0', 64))",
         (nid, str(uuid4()), other),
     )
+    conn.execute(
+        "insert into person_card (network_id, person_id, upload_prefix, has_back)"
+        " values (%s, %s, %s, false)",
+        (nid, other, f"{nid}/{other}/{uuid4()}"),
+    )
+    conn.execute("insert into card_upload (network_id, has_back) values (%s, false)", (nid,))
 
 
 def _count(tx: psycopg.Connection[Any], table: str) -> int:
@@ -147,6 +153,8 @@ def test_every_table_is_network_scoped_with_forced_rls(conn: psycopg.Connection[
         "contributor_link",
         "duplicate_dismissal",
         "idempotency_key",
+        "person_card",
+        "card_upload",
     }
     for name, enabled, forced, has_network_id in rows:
         assert enabled and forced, f"{name}: RLS must be ENABLEd and FORCEd"

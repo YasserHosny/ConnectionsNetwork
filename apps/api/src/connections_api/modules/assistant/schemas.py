@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from typing import Annotated, Literal
+from uuid import UUID
 
 from pydantic import (
     AfterValidator,
@@ -55,15 +56,19 @@ class AssistantUnavailable(BaseModel):
 
     available: Literal[False] = False
     reason: Literal["not_configured", "unavailable"]
+    cards: Literal[False] = False
 
 
 class AssistantStatus(BaseModel):
-    """What the gateway reports. `available` is false when the budget is used up."""
+    """What the gateway reports. `available` is false when the budget is used up. `cards` is
+    whether card scan can be offered: the assistant is available and card storage is set up
+    (SUPABASE_STORAGE_KEY); voice add depends on `available` alone."""
 
     available: bool
     reason: None = None
     speech: Speech
     budget: Budget
+    cards: bool = False
 
 
 # --- person-draft (spec 8.2) -------------------------------------------------------------------
@@ -111,6 +116,28 @@ class PersonDraftResponse(BaseModel):
     budget: Budget
     # For the route's log line only: never part of the answer.
     dropped_count: int = Field(default=0, exclude=True)
+
+
+# --- card-draft (card-scan plan, Task 6) -------------------------------------------------------
+
+
+class CardDraftRequest(BaseModel):
+    """The JSON `payload` part of a card-draft upload: person-draft's request without an
+    utterance (the card takes its place), plus the mode. `add` on Add person, `update` on a
+    person's page."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    form: Annotated[FormState, BeforeValidator(drop_invalid_items)]
+    history: Annotated[list[HistoryTurn], Field(max_length=MAX_TURNS)] = []
+    declined: list[Declinable] = []
+    mode: Literal["add", "update"]
+
+
+class CardDraftResponse(PersonDraftResponse):
+    """A person-draft answer plus the pending upload that holds the photos until Save."""
+
+    card_upload_id: UUID
 
 
 class TranscribeResponse(BaseModel):

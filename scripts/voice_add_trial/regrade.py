@@ -24,6 +24,11 @@ that is gone from the cases file is named under `regraded.removed` (or, when it 
 refuses: those rows cannot be graded). A grading exception on a row keeps the row and its answer,
 with `grade_error` (the class name) and `failure: "model"`, as in run.py.
 
+Card rows (source `card`, from `run.py --cards`) are graded against the cards file instead:
+pass it again with `--cards PATH` (the owner fixing an expectation after seeing a run is the
+usual reason). Their input hash covers the context, the photos (read again from the cards folder)
+and the mode, not the message's date.
+
 Exit codes: 0 done, 2 cannot (no such file, not JSON, a case the cases file does not have, a bad
 cases file, a run holding the directory: its `.run.lock` is there).
 """
@@ -54,8 +59,11 @@ from scripts.voice_add_trial.cases import (
 )
 from scripts.voice_add_trial.grade import grade_turn
 from scripts.voice_add_trial.run import (
+    CARD,
     LOCK_NAME,
     WRITTEN,
+    card_images,
+    card_input_sha256,
     cases_with_items,
     input_sha256,
     save_results,
@@ -92,6 +100,8 @@ def _input_changed(row: Mapping[str, Any], cases: TrialCases, case: TurnCase) ->
         return False
     start, declined, history = start_state(cases, case)
     context = build_context(cases.vocabulary, start, declined)
+    if row.get("source") == CARD:
+        return card_input_sha256(context, card_images(case), case.mode) != stored
     messages = build_messages(history, case.say)
     return input_sha256(context, messages, str(row.get("source"))) != stored
 
@@ -108,21 +118,34 @@ def _run_case_ids(results: Mapping[str, Any]) -> list[str]:
     return list(dict.fromkeys(seen))
 
 
-def regrade(results: dict[str, Any], cases: TrialCases) -> dict[str, Any]:
-    """`results` graded again with `cases` (a new document; the input is not changed)."""
+def regrade(
+    results: dict[str, Any], cases: TrialCases, card_cases: TrialCases | None = None
+) -> dict[str, Any]:
+    """`results` graded again with `cases`, card rows with `card_cases` (a new document; the
+    input is not changed)."""
     by_id = {c.id: c for c in cases.cases}
+    card_by_id = {c.id: c for c in card_cases.cases} if card_cases is not None else {}
     out = json.loads(json.dumps(results))
     rows: list[dict[str, Any]] = out.get("extraction") or []
-    unknown = sorted({str(r.get("case_id")) for r in rows} - set(by_id))
+    voice_rows = [r for r in rows if r.get("source") != CARD]
+    card_rows = [r for r in rows if r.get("source") == CARD]
+    unknown = sorted({str(r.get("case_id")) for r in voice_rows} - set(by_id))
     if unknown:
         raise RegradeError(f"results.json has cases the cases file does not: {', '.join(unknown)}")
+    if card_rows and card_cases is None:
+        raise RegradeError("results.json has card rows: pass the cards file with --cards PATH")
+    unknown = sorted({str(r.get("case_id")) for r in card_rows} - set(card_by_id))
+    if unknown:
+        raise RegradeError(f"results.json has cards the cards file does not: {', '.join(unknown)}")
 
     kept = 0
     changed: set[str] = set()
     for row in rows:
-        case = by_id[str(row["case_id"])]
-        start, declined = _start(row, cases, case)
-        if _input_changed(row, cases, case):
+        is_card = row.get("source") == CARD
+        graded_with = card_cases if is_card and card_cases is not None else cases
+        case = (card_by_id if is_card else by_id)[str(row["case_id"])]
+        start, declined = _start(row, graded_with, case)
+        if _input_changed(row, graded_with, case):
             changed.add(case.id)
         answered = row.get("error") is None
         stored = row.get("draft")
@@ -135,9 +158,9 @@ def regrade(results: dict[str, Any], cases: TrialCases) -> dict[str, Any]:
                 case,
                 start,
                 draft,
-                cases.vocabulary,
+                graded_with.vocabulary,
                 start_declined=declined,
-                quotes=row.get("source") == WRITTEN,
+                quotes=row.get("source") in (WRITTEN, CARD),
             )
         except Exception as e:  # noqa: BLE001 - a grader bug must not lose the stored answers
             # As in run.py: the class name only, and the turn counts as a model failure.
@@ -145,7 +168,9 @@ def regrade(results: dict[str, Any], cases: TrialCases) -> dict[str, Any]:
             if answered:
                 row["failure"] = "model"
             try:
-                empty = grade_turn(case, start, Draft(), cases.vocabulary, start_declined=declined)
+                empty = grade_turn(
+                    case, start, Draft(), graded_with.vocabulary, start_declined=declined
+                )
             except Exception:  # noqa: BLE001
                 continue
             row["fields_total"] = empty.fields_total
@@ -160,13 +185,16 @@ def regrade(results: dict[str, Any], cases: TrialCases) -> dict[str, Any]:
     order = [c.id for c in cases.cases]
     with_items = cases_with_items(cases)
     run_ids = _run_case_ids(results)
-    added = [c for c in order if c not in set(run_ids)]
+    planned = results.get("planned_sources")
+    cards_only = isinstance(planned, list) and WRITTEN not in planned
+    # A cards-only run never had the voice cases: they are not "added since the run".
+    added = [] if cards_only else [c for c in order if c not in set(run_ids)]
     out["cases_with_items"] = with_items
     out["regraded"] = {
         "at": datetime.now(UTC).isoformat(timespec="seconds"),
         "rows": len(rows),
         "kept": kept,
-        "inputs_changed": [c for c in order if c in changed],
+        "inputs_changed": [c for c in dict.fromkeys([*order, *card_by_id]) if c in changed],
         # Cases in the cases file that the run never had: the ones with graded items were not
         # measured, so report.py counts them as turns not run for every setting.
         "added": added,
@@ -186,6 +214,7 @@ def _parser() -> argparse.ArgumentParser:
     )
     p.add_argument("results", type=Path, help="the run's results.json (rewritten in place)")
     p.add_argument("--cases", type=Path, default=CASES_PATH, help="default: the committed cases")
+    p.add_argument("--cards", type=Path, help="the cards file, when the run had card rows")
     return p
 
 
@@ -201,7 +230,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 2
     try:
         results = report.load_results(args.results)
-        regraded = regrade(results, load_cases(args.cases))
+        cards = load_cases(args.cards) if args.cards is not None else None
+        regraded = regrade(results, load_cases(args.cases), cards)
     except (OSError, ValueError, CasesError) as e:
         print(f"Cannot regrade {args.results}: {e}", file=sys.stderr)
         return 2

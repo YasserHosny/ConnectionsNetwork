@@ -4,6 +4,8 @@ import type { Observable } from 'rxjs';
 import { ApiClient } from '../../../core/api.client';
 import type {
   AssistantStatus,
+  CardDraftRequest,
+  CardDraftResponse,
   PersonDraftRequest,
   PersonDraftResponse,
   TranscribeResponse,
@@ -32,5 +34,18 @@ export class AssistantService {
     const body = new FormData();
     body.append('file', audio, 'recording');
     return this.api.post<TranscribeResponse>('/assistant/transcribe', body);
+  }
+
+  /**
+   * A business card read into the form. The photos go as parts (`front`, optional `back`, `thumb`)
+   * and the rest as the JSON `payload`; the answer carries `card_upload_id` for Save to attach.
+   */
+  scanCard(request: CardDraftRequest, front: Blob, back: Blob | null, thumb: Blob): Observable<CardDraftResponse> {
+    const body = new FormData();
+    body.append('front', front, 'front.jpg');
+    if (back) body.append('back', back, 'back.jpg');
+    body.append('thumb', thumb, 'thumb.jpg');
+    body.append('payload', JSON.stringify(request));
+    return this.api.post<CardDraftResponse>('/assistant/card-draft', body);
   }
 }

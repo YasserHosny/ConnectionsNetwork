@@ -3,7 +3,9 @@
 Runs on the admin's transaction, so row-level security scopes every table to the network. Each
 table's columns are read from the catalog, so a column added later is exported without a code
 change; a table added later must be listed in `_TABLES` (a test checks the list against the
-schema). Two columns never leave the database:
+schema). Two tables are left out on purpose: `person_card` and `card_upload` (business card
+images are for the network's admins in the app only; an export is a file that travels). Two
+columns never leave the database:
 
   * `contributor_link.token_hash`: the link's secret (spec 11.4); it is the credential itself.
   * `member.user_id`: the identity of the sign-in account, which belongs to Supabase Auth. The

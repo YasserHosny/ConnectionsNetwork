@@ -21,6 +21,12 @@ expectation (`Expect`) for the form's state after the turn:
 A field with no expectation at all is one carried in from `start_from`: the grader's
 "overwritten" check covers it.
 
+A card case (spec: card scan) has `images` instead of `say`: one or two JPEG photos of a card,
+paths relative to the cases file's folder (front first), and `mode` (`add` by default, or
+`update`, whose start is the case it names in `start_from`: the person already saved). It has no
+`say` and no `history_reply`: a card turn has no history. A case without photos in the same file
+is never sent as a card; it can still be the saved person an update starts from.
+
 A follow-up case names the case before it in `start_from`. Its turn starts from that case's
 expected end state and declined set, with that case's turn in the history (`history_reply` is the
 canned reply for it). `start_state` builds all three.
@@ -31,7 +37,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from itertools import pairwise
-from pathlib import Path
+from pathlib import Path, PurePath
 from typing import Any, Literal
 
 import yaml
@@ -55,9 +61,19 @@ from connections_api.modules.people.schemas import (
 )
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 
+from scripts.voice_add_trial.images import NotAJpeg, jpeg_size
+
 CASES_PATH = Path(__file__).with_name("cases.yaml")
 
 ExpectKind = Literal["values", "contains", "empty", "any"]
+CardMode = Literal["add", "update"]
+MAX_CARD_IMAGES = 2  # the front and the back (the gateway's person_scan max_images)
+# The eval use case's max_image_bytes (assistant-gateway local.yaml): a bigger photo is a 413.
+MAX_IMAGE_BYTES = 1_500_000
+RESIZE_HINT = (
+    "uv run --project apps/api --with pillow"
+    " python -m scripts.voice_add_trial.resize_cards <cards folder>"
+)
 ANY = "any"
 EMPTY = "empty"
 # Tier names a reply may be checked for (spec 8.4): the required and the important ones.
@@ -148,6 +164,13 @@ class TurnCase:
     # the admin can confirm it.
     reply_quotes: list[str] = field(default_factory=list)
     connected_to_admin: bool = True
+    # A card case: the photos (absolute paths, front first) and what the scan is for. No `say`.
+    images: list[Path] = field(default_factory=list)
+    mode: CardMode = "add"
+
+    @property
+    def is_card(self) -> bool:
+        return bool(self.images)
 
 
 @dataclass(frozen=True)
@@ -158,7 +181,7 @@ class TrialCases:
 
 class _RawCase(_Strict):
     id: str = Field(min_length=1)
-    say: str = Field(min_length=1)
+    say: str = ""
     start_from: str | None = None
     history_reply: str = ""
     expect: dict[str, object]
@@ -167,6 +190,8 @@ class _RawCase(_Strict):
     reply_not_asks: list[str] = []
     reply_quotes: list[str] = []
     connected_to_admin: bool = True
+    images: list[str] = []
+    mode: CardMode | None = None
 
 
 class _RawFile(_Strict):
@@ -211,7 +236,38 @@ def _parse_expect(case_id: str, name: str, raw: object) -> Expect:
     return Expect(kind=kind, values=tuple(values), or_ask=or_ask)
 
 
-def _parse_case(raw: Mapping[str, object], earlier: Mapping[str, TurnCase]) -> TurnCase:
+def _card_images(case_id: str, names: list[str], folder: Path) -> list[Path]:
+    """The photos of a card case, checked: relative, there, and a JPEG with a readable size."""
+    if len(names) > MAX_CARD_IMAGES:
+        raise CasesError(f"case {case_id}: images has {len(names)}, at most {MAX_CARD_IMAGES}")
+    paths = []
+    for name in names:
+        pure = PurePath(name)
+        if pure.is_absolute() or ".." in pure.parts or not name.strip():
+            raise CasesError(
+                f"case {case_id}: image {name!r} must be a relative path in the folder"
+            )
+        path = folder / pure
+        try:
+            data = path.read_bytes()
+        except OSError:
+            raise CasesError(f"case {case_id}: image {name!r} cannot be read ({path})") from None
+        if len(data) > MAX_IMAGE_BYTES:
+            raise CasesError(
+                f"case {case_id}: image {name!r} is {len(data):,} bytes, over the gateway's "
+                f"{MAX_IMAGE_BYTES:,}: resize the photos with `{RESIZE_HINT}`"
+            )
+        try:
+            jpeg_size(data)
+        except NotAJpeg:
+            raise CasesError(f"case {case_id}: image {name!r} is not a JPEG") from None
+        paths.append(path)
+    return paths
+
+
+def _parse_case(
+    raw: Mapping[str, object], earlier: Mapping[str, TurnCase], folder: Path
+) -> TurnCase:
     try:
         c = _RawCase.model_validate(raw)
     except ValidationError as e:
@@ -220,8 +276,20 @@ def _parse_case(raw: Mapping[str, object], earlier: Mapping[str, TurnCase]) -> T
         raise CasesError(f"case {c.id}: duplicate id")
     if c.start_from is not None and c.start_from not in earlier:
         raise CasesError(f"case {c.id}: start_from {c.start_from!r} is not an earlier case")
-    if (c.start_from is None) != (c.history_reply.strip() == ""):
-        raise CasesError(f"case {c.id}: history_reply is required with start_from, and only then")
+    if c.images:
+        if c.say or c.history_reply:
+            raise CasesError(f"case {c.id}: a card case has images, not say or history_reply")
+    else:
+        if not c.say:
+            raise CasesError(f"case {c.id}: say is required (or images, for a card case)")
+        if c.mode is not None:
+            raise CasesError(f"case {c.id}: mode is for a card case (one with images)")
+        if c.start_from is not None and earlier[c.start_from].is_card:
+            raise CasesError(f"case {c.id}: cannot start from {c.start_from!r}, a card case")
+        if (c.start_from is None) != (c.history_reply.strip() == ""):
+            raise CasesError(
+                f"case {c.id}: history_reply is required with start_from, and only then"
+            )
     for key in c.expect:
         if key not in FIELDS:
             raise CasesError(f"case {c.id}: expect key {key!r} is not a form field")
@@ -246,18 +314,23 @@ def _parse_case(raw: Mapping[str, object], earlier: Mapping[str, TurnCase]) -> T
         reply_not_asks=c.reply_not_asks,
         reply_quotes=c.reply_quotes,
         connected_to_admin=c.connected_to_admin,
+        images=_card_images(c.id, c.images, folder),
+        mode=c.mode or "add",
     )
 
 
 def load_cases(path: Path) -> TrialCases:
-    """Read and check a cases file. Raises `CasesError` naming the case and field at fault."""
+    """Read and check a cases file. Raises `CasesError` naming the case and field at fault.
+
+    A card case's photos are looked up in the file's folder.
+    """
     try:
         doc = _RawFile.model_validate(yaml.safe_load(path.read_text(encoding="utf-8")))
     except ValidationError as e:
         raise CasesError(f"{path}: {e.errors(include_url=False)}") from None
     parsed: dict[str, TurnCase] = {}
     for raw in doc.cases:
-        c = _parse_case(raw, parsed)
+        c = _parse_case(raw, parsed, path.parent)
         parsed[c.id] = c
     return TrialCases(vocabulary=doc.vocabulary, cases=list(parsed.values()))
 

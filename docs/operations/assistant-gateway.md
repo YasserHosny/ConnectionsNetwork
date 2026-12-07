@@ -179,6 +179,9 @@ effect when the new container starts. There is no admin API and no database sett
 - A model named under a use case must have an entry under `pricing`; otherwise the container
   refuses to start. Check a provider's current price before adding one.
 - After raising a monthly cap, raise the Console workspace limit (step 4).
+- `person_scan` (card scan) is a second use case of the connections app, so it shares that app's
+  monthly and per-user caps. Its model and effort come from the card trial of 2026-12-07 (Sonnet 5.5,
+  medium effort, 2000 output tokens; follow-ups V16); change them here the same way. `max_images` and `max_image_bytes` bound the photos it accepts.
 
 ## 7. Reading spend
 
@@ -241,14 +244,21 @@ are done and the gateway container is healthy.
    `not_configured` means one of the two variables is missing or blank on the API container, and
    `unavailable` that the gateway could not be reached or refused the key. `available: false`
    with `reason: null` (and `speech` and `budget` present) means the month's budget is used up.
-4. **Request size.** The audio upload route (`POST /api/v1/assistant/transcribe`) is the only
-   one that takes more than 1m: Nginx allows it 11m already (`infra/nginx/nginx.conf`) and the API
-   enforces the same cap, so there is nothing to change. Anything you put in front of Nginx
-   must allow 11 MB bodies on that path.
+   `cards` is true only when the assistant is available and `SUPABASE_STORAGE_KEY` is set on
+   `connections-api`; the web app offers Scan card only then, and voice add does not depend on it.
+4. **Request size.** Two upload routes take more than 1m: the audio upload (`POST
+   /api/v1/assistant/transcribe`, 11m) and the card scan (`POST /api/v1/assistant/card-draft`,
+   4m). Nginx allows both already (`infra/nginx/nginx.conf`) and the API enforces the same caps,
+   so there is nothing to change. Anything you put in front of Nginx must allow 11 MB and 4 MB
+   bodies on those paths.
+
+**Card scan.** Scanning a business card needs nothing more on the gateway side than the
+`person_scan` use case in `production.yaml`. The API-side switch comes with the card storage key;
+the details are in the card-scan design, `docs/superpowers/specs/2026-12-07-card-scan-design.md`.
 
 **Turn it off.** Unset `AG_GATEWAY_KEY` on `connections-api` and restart that container. The
-status route then answers `available: false`, `person-draft` and `transcribe` answer 503
-`assistant_not_configured`, and the web app hides the panel on its next load. The gateway keeps
+status route then answers `available: false`, `person-draft`, `transcribe` and `card-draft` answer
+503 `assistant_not_configured`, and the web app hides the panel on its next load. The gateway keeps
 running; its caps and ledger are unaffected.
 
 **Locally (`docker compose`).** Put the raw key in `AG_GATEWAY_KEY` and its sha256 in

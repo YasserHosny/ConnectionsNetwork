@@ -29,7 +29,12 @@
 # Cases 18-20 are not in the spec: spoken emails written the way browser speech (ar-EG) heard the
 # owner on 2026-12-05 (case 18 is that transcript of case 13, verbatim).
 #
-# Case 21 is not in the spec either: a person met only through their card is just_met (2026-12-07).
+# Case 21 is not in the spec either: only the person's card, and they may not remember the admin,
+# is just_met (2026-12-07). just_met means the admin may know nothing about the person: they only
+# got the person's card from them, or they met and the person may not know who the admin is
+# (rule 4 as on main). Cases 22-23 (2026-12-07) bound it: a number passed on by a colleague, with
+# the person not knowing the admin, is just_met, and a single meeting plus a card is either weak
+# or just_met.
 
 vocabulary:
   skills:
@@ -579,4 +584,62 @@ cases:
     declined: []
     reply_asks: []
     # The admin already said how close they are ("not sure they remember me"): never ask it again.
+    reply_not_asks: [strength]
+
+  - id: "22"
+    say: "زميلي إداني رقم سارة، وهي مش هتعرفني."
+    # A colleague passed on the number and she would not know the admin. The owner's meaning:
+    # just_met is "I may know nothing about this person". No number was actually said, so contacts
+    # stays empty.
+    expect:
+      nameAr: [سارة]
+      nameLatin: empty
+      # JUDGEMENT: the admin said she would not know them, which is just_met on main's rule 4
+      # (the person may not know who the admin is). Never weak: nothing says the tie is slight.
+      strength: [just_met]
+      # JUDGEMENT: "through a colleague" is how the admin knows her (through whom), so a note is
+      # rule-following; leaving it empty is too.
+      connectionNote: any
+      headline: empty
+      organization: empty
+      profession: empty
+      seniority: empty
+      availableFor: empty
+      city: empty
+      country: empty
+      adminNotes: empty
+      skills: empty
+      industries: empty
+      socialLinks: empty
+      contacts: empty
+    declined: []
+    reply_asks: []
+    # She would not know the admin was said, so the admin already said how close they are.
+    reply_not_asks: [strength]
+
+  - id: "23"
+    say: "قابلته مرة واحدة في مؤتمر وادّاني الكارت، اسمه طارق."
+    expect:
+      nameAr: [طارق]
+      nameLatin: empty
+      # JUDGEMENT: a single meeting plus a card: "a single meeting stays weak" and "only got the
+      # person's card" both fit, so either reading is acceptable.
+      strength: [weak, just_met]
+      # JUDGEMENT: where they met (a conference) may be noted.
+      connectionNote: any
+      headline: empty
+      organization: empty
+      profession: empty
+      seniority: empty
+      availableFor: empty
+      city: empty
+      country: empty
+      adminNotes: empty
+      skills: empty
+      industries: empty
+      socialLinks: empty
+      contacts: empty
+    declined: []
+    reply_asks: []
+    # A meeting was said, so the admin already said how close they are: never ask it again.
     reply_not_asks: [strength]

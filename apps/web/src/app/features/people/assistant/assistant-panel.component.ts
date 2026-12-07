@@ -19,15 +19,21 @@ import { TranslatePipe } from '@ngx-translate/core';
 import { catchError, of } from 'rxjs';
 
 import { toApiError } from '../../../core/api.client';
+import { CardPhotoError, type PreparedCardPhoto, prepareCardPhoto } from '../cards/card-image';
+import type { PersonFormValue } from '../person-form.model';
 import {
   type AssistantFormHost,
+  type AssistantMode,
   type AssistantSpeech,
   type AssistantStatus,
   type AssistantTurn,
   type Budget,
+  type CardDraftRequest,
+  type CardDraftResponse,
   DECLINABLE_FIELDS,
   type DeclinableField,
   type PersonDraftRequest,
+  type PersonDraftResponse,
   toAssistantForm,
 } from './assistant.model';
 import { AssistantService } from './assistant.service';
@@ -74,7 +80,16 @@ const ERROR_KEYS: Readonly<Record<string, string>> = {
   audio_too_long: 'person.assistant.errors.audioTooLong',
   audio_too_large: 'person.assistant.errors.audioTooLarge',
   unsupported_audio: 'person.assistant.errors.unsupportedAudio',
+  image_too_large: 'person.assistant.errors.cardTooLarge',
+  request_too_large: 'person.assistant.errors.cardTooLarge',
+  unsupported_image: 'person.assistant.scan.unsupported',
+  cards_not_configured: 'person.assistant.errors.cardsUnavailable',
+  cards_unavailable: 'person.assistant.errors.cardsUnavailable',
 };
+const CARD_TOO_LARGE_KEY = 'person.assistant.errors.cardTooLarge';
+const PHOTO_UNSUPPORTED_KEY = 'person.assistant.scan.unsupported';
+/** What a card read is called in the history sent back with later turns. */
+const CARD_TURN = '[card]';
 const GENERIC_ERROR_KEY = 'person.assistant.errors.generic';
 const NOT_APPLIED_KEY = 'person.assistant.notApplied';
 
@@ -140,6 +155,11 @@ interface SpeechSession {
  *
  * It renders nothing until `status` says the assistant is available. The conversation (the last
  * turns and what the admin declined to give) lives here only: a new panel starts a new one.
+ *
+ * `scanOnly` (Edit person) keeps only the card controls: no text box, no mic, no language switch,
+ * no Send. Its card reads are update-mode turns for the person as they are. The card controls
+ * show only when `status.cards` says card storage is set up; a scan-only panel without them
+ * renders nothing.
  */
 @Component({
   selector: 'app-assistant-panel',
@@ -147,22 +167,24 @@ interface SpeechSession {
   schemas: [CUSTOM_ELEMENTS_SCHEMA],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
-    @if (status()?.speech; as speech) {
+    @if ((!scanOnly() || cardsOn()) && status()?.speech; as speech) {
       <section class="assistant" [attr.aria-label]="'person.assistant.title' | translate">
         @if (budget()?.warning) {
           <p class="budget">{{ 'person.assistant.budgetWarning' | translate: budgetParams() }}</p>
         }
-        <label class="box-label" [for]="boxId">{{ 'person.assistant.boxLabel' | translate }}</label>
-        <textarea
-          [id]="boxId"
-          dir="auto"
-          rows="3"
-          maxlength="2000"
-          [value]="text()"
-          (input)="onTyped($event)"
-        ></textarea>
+        @if (!scanOnly()) {
+          <label class="box-label" [for]="boxId">{{ 'person.assistant.boxLabel' | translate }}</label>
+          <textarea
+            [id]="boxId"
+            dir="auto"
+            rows="3"
+            maxlength="2000"
+            [value]="text()"
+            (input)="onTyped($event)"
+          ></textarea>
+        }
         <div class="controls">
-          @if (!micOff() && speech.mode === 'browser') {
+          @if (!scanOnly() && !micOff() && speech.mode === 'browser') {
             <div class="speech-language" role="group" [attr.aria-label]="'person.assistant.speechLanguage' | translate">
               <button
                 type="button"
@@ -184,7 +206,7 @@ interface SpeechSession {
               </button>
             </div>
           }
-          @if (!micOff()) {
+          @if (!scanOnly() && !micOff()) {
             <ag-voice-capture
               [attr.mode]="speech.mode"
               [attr.language]="speech.mode === 'browser' ? browserLanguage() : speech.language"
@@ -198,17 +220,85 @@ interface SpeechSession {
               (unavailable)="onMicUnavailable($event)"
             ></ag-voice-capture>
           }
-          <button
-            mat-flat-button
-            type="button"
-            class="send"
-            [disabled]="!canSend()"
-            [attr.aria-busy]="sending() || transcribing() > 0"
-            (click)="send()"
-          >
-            {{ sendLabel() | translate }}
-          </button>
+          @if (cardsOn() && !front()) {
+            <label class="scan-button" [class.disabled]="!canScan()">
+              <input
+                type="file"
+                class="scan-input scan-front"
+                accept="image/*"
+                capture="environment"
+                [disabled]="!canScan()"
+                (change)="onPhoto($event, 'front')"
+              />
+              <span aria-hidden="true">📷</span>
+              {{ 'person.assistant.scan.button' | translate }}
+            </label>
+          }
+          @if (!scanOnly()) {
+            <button
+              mat-flat-button
+              type="button"
+              class="send"
+              [disabled]="!canSend()"
+              [attr.aria-busy]="sending() || transcribing() > 0"
+              (click)="send()"
+            >
+              {{ sendLabel() | translate }}
+            </button>
+          }
         </div>
+        @if (cardsOn() && front(); as frontPhoto) {
+          <div class="scan">
+            <figure class="scan-preview">
+              <img [src]="frontPhoto.preview" [alt]="'person.assistant.scan.front' | translate" />
+              <button
+                type="button"
+                class="remove"
+                [attr.aria-label]="'person.assistant.scan.removeFront' | translate"
+                [disabled]="sending()"
+                (click)="removePhoto('front')"
+              >
+                ×
+              </button>
+            </figure>
+            @if (back(); as backPhoto) {
+              <figure class="scan-preview">
+                <img [src]="backPhoto.preview" [alt]="'person.assistant.scan.back' | translate" />
+                <button
+                  type="button"
+                  class="remove"
+                  [attr.aria-label]="'person.assistant.scan.removeBack' | translate"
+                  [disabled]="sending()"
+                  (click)="removePhoto('back')"
+                >
+                  ×
+                </button>
+              </figure>
+            } @else {
+              <label class="scan-button add-back" [class.disabled]="!canScan()">
+                <input
+                  type="file"
+                  class="scan-input scan-back"
+                  accept="image/*"
+                  capture="environment"
+                  [disabled]="!canScan()"
+                  (change)="onPhoto($event, 'back')"
+                />
+                {{ 'person.assistant.scan.addBack' | translate }}
+              </label>
+            }
+            <button
+              mat-flat-button
+              type="button"
+              class="read-card"
+              [disabled]="!canRead()"
+              [attr.aria-busy]="sending()"
+              (click)="readCard()"
+            >
+              {{ (sending() ? 'person.assistant.scan.reading' : 'person.assistant.scan.read') | translate }}
+            </button>
+          </div>
+        }
         @if (micDenied()) {
           <p class="mic-hint">{{ 'person.assistant.micDenied' | translate }}</p>
         }
@@ -283,6 +373,72 @@ interface SpeechSession {
       justify-content: flex-end;
       gap: 8px;
     }
+    .scan-button {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding-block: 6px;
+      padding-inline: 12px;
+      border: 1px solid var(--mat-sys-outline);
+      border-radius: 999px;
+      font-size: 0.875rem;
+      cursor: pointer;
+    }
+    .scan-button:focus-within {
+      outline: 2px solid var(--mat-sys-primary);
+      outline-offset: 2px;
+    }
+    .scan-button.disabled {
+      cursor: default;
+      opacity: 0.6;
+    }
+    /* Out of sight but still focusable and clickable through its label. */
+    .scan-input {
+      position: absolute;
+      inline-size: 1px;
+      block-size: 1px;
+      opacity: 0;
+      overflow: hidden;
+    }
+    .scan {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 12px;
+    }
+    .scan-preview {
+      position: relative;
+      margin: 0;
+    }
+    .scan-preview img {
+      display: block;
+      block-size: 64px;
+      inline-size: auto;
+      max-inline-size: 120px;
+      object-fit: cover;
+      border: 1px solid var(--mat-sys-outline-variant);
+      border-radius: 6px;
+    }
+    .scan-preview .remove {
+      position: absolute;
+      inset-block-start: -8px;
+      inset-inline-end: -8px;
+      inline-size: 24px;
+      block-size: 24px;
+      padding: 0;
+      border: 1px solid var(--mat-sys-outline);
+      border-radius: 50%;
+      background: var(--mat-sys-surface);
+      color: inherit;
+      font: inherit;
+      line-height: 1;
+      cursor: pointer;
+    }
+    .scan-preview .remove:disabled {
+      cursor: default;
+      opacity: 0.6;
+    }
     p {
       margin: 0;
     }
@@ -306,6 +462,8 @@ interface SpeechSession {
 export class AssistantPanelComponent implements OnInit {
   /** The form this panel fills. */
   readonly form = input.required<AssistantFormHost>();
+  /** Edit person: only the card controls, and each read updates the person (never their strength). */
+  readonly scanOnly = input(false);
 
   private readonly service = inject(AssistantService);
   private readonly destroyRef = inject(DestroyRef);
@@ -333,6 +491,21 @@ export class AssistantPanelComponent implements OnInit {
   protected readonly browserLanguage = computed(() =>
     this.speechLanguage() === 'en' ? ENGLISH_SPEECH : arabicSpeech(this.status()?.speech?.language),
   );
+  /** The card photos chosen, ready to read (the front first; the back is optional). */
+  protected readonly front = signal<PreparedCardPhoto | null>(null);
+  protected readonly back = signal<PreparedCardPhoto | null>(null);
+  /** A chosen photo is being resized. */
+  private readonly preparing = signal(false);
+  /** Counts the photos taken away: a photo still being prepared when one is, is dropped. */
+  private removals = 0;
+  /** The uploads of the cards read so far: Save attaches each to the person (`cardUploads` on the form). */
+  readonly cardUploadIds = signal<readonly string[]>([]);
+  /** Card scan is offered: the assistant is available and card storage is set up. */
+  protected readonly cardsOn = computed(() => this.status()?.cards === true);
+  protected readonly canScan = computed(
+    () => !this.sending() && !this.preparing() && !this.form().assistantBlocked(),
+  );
+  protected readonly canRead = computed(() => this.front() !== null && this.canScan());
   /** Browser speech heard but not final yet; null when not speaking. */
   private readonly speech = signal<SpeechSession | null>(null);
 
@@ -508,21 +681,7 @@ export class AssistantPanelComponent implements OnInit {
         next: (response) => {
           this.sending.set(false);
           this.budget.set(response.budget);
-          // The form was reset meanwhile: this answer was for the form as it was.
-          if (conversation !== this.conversation) return;
-          // The form may have locked or started saving meanwhile: then nothing was applied, so
-          // the turn did not happen. The words stay in the box for later.
-          if (!form.applyAssistantChanges(response.changes, response.new_skills, sentForm)) {
-            this.errorKey.set(NOT_APPLIED_KEY);
-            return;
-          }
-          // As the API returned it: it is within the API's limit, and a cut here could split a
-          // character and make every later turn that sends it back fail.
-          const reply = response.reply;
-          // A blank reply (filler answered with nothing) is not a turn worth sending back.
-          if (reply.trim()) this.history = [...this.history, { utterance, reply }].slice(-MAX_TURNS);
-          this.declined = response.declined.filter(isDeclinable);
-          this.reply.set(reply);
+          if (!this.takeTurn(form, response, sentForm, utterance, conversation)) return;
           // Only what was sent leaves the box: words typed or spoken since stay. A box edited
           // into something else is left alone.
           const rest = withoutSent(this.text(), sent);
@@ -536,6 +695,122 @@ export class AssistantPanelComponent implements OnInit {
           if (conversation === this.conversation) this.fail(failure);
         },
       });
+  }
+
+  /**
+   * A photo chosen with the camera button: resized, then shown. One the browser cannot read (HEIC)
+   * or that stays too large says so and leaves the choice as it was.
+   */
+  protected onPhoto(event: Event, side: 'front' | 'back'): void {
+    const input = event.target as HTMLInputElement;
+    const file = input.files?.[0];
+    // Cleared so the same photo can be chosen again (after taking it away).
+    input.value = '';
+    if (!file || !this.canScan()) return;
+    this.errorKey.set(null);
+    this.preparing.set(true);
+    const conversation = this.conversation;
+    const removals = this.removals;
+    prepareCardPhoto(file).then(
+      (photo) => {
+        this.preparing.set(false);
+        // A photo taken away meanwhile makes this one stale: a back would land on the next front.
+        if (conversation !== this.conversation || removals !== this.removals) return;
+        (side === 'front' ? this.front : this.back).set(photo);
+      },
+      (failure: unknown) => {
+        this.preparing.set(false);
+        if (conversation !== this.conversation) return;
+        this.errorKey.set(
+          failure instanceof CardPhotoError && failure.code === 'too_large' ? CARD_TOO_LARGE_KEY : PHOTO_UNSUPPORTED_KEY,
+        );
+      },
+    );
+  }
+
+  /**
+   * Takes a photo away; taking the front away leaves the back (if any) as the front. A photo still
+   * being prepared is dropped when it arrives (`removals`), so it never joins a later front.
+   */
+  protected removePhoto(side: 'front' | 'back'): void {
+    this.removals++;
+    if (side === 'front') {
+      this.front.set(this.back());
+      this.back.set(null);
+    } else {
+      this.back.set(null);
+    }
+  }
+
+  /**
+   * Sends the photos as one turn, like Send does for words: the answer fills the form (marked),
+   * its reply shows, and the turn goes into the history as "[card]". The upload's id is kept for
+   * Save to attach. A failed read leaves the photos for another try.
+   */
+  protected readCard(): void {
+    const front = this.front();
+    if (!front || !this.canRead()) return;
+    const form = this.form();
+    const sentForm = form.assistantValue();
+    const request: CardDraftRequest = {
+      form: toAssistantForm(sentForm),
+      history: [...this.history],
+      declined: [...this.declined],
+      mode: this.cardMode(),
+    };
+    const conversation = this.conversation;
+    this.sending.set(true);
+    this.errorKey.set(null);
+    this.service
+      .scanCard(request, front.full, this.back()?.full ?? null, front.thumb)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (response: CardDraftResponse) => {
+          this.sending.set(false);
+          this.budget.set(response.budget);
+          if (!this.takeTurn(form, response, sentForm, CARD_TURN, conversation, request.mode)) return;
+          this.cardUploadIds.update((ids) => [...ids, response.card_upload_id]);
+          this.front.set(null);
+          this.back.set(null);
+        },
+        error: (failure: unknown) => {
+          this.sending.set(false);
+          if (conversation === this.conversation) this.fail(failure);
+        },
+      });
+  }
+
+  /**
+   * Applies an answer to the form and records the turn (Send's and Read card's alike). False when
+   * nothing was applied: the form was reset meanwhile (the answer was for the form as it was), or
+   * it locked or started saving (the turn did not happen, so the input is kept for later).
+   */
+  private takeTurn(
+    form: AssistantFormHost,
+    response: PersonDraftResponse,
+    sentForm: PersonFormValue,
+    utterance: string,
+    conversation: number,
+    mode: AssistantMode = 'add',
+  ): boolean {
+    if (conversation !== this.conversation) return false;
+    if (!form.applyAssistantChanges(response.changes, response.new_skills, sentForm, mode)) {
+      this.errorKey.set(NOT_APPLIED_KEY);
+      return false;
+    }
+    // As the API returned it: it is within the API's limit, and a cut here could split a
+    // character and make every later turn that sends it back fail.
+    const reply = response.reply;
+    // A blank reply (filler answered with nothing) is not a turn worth sending back.
+    if (reply.trim()) this.history = [...this.history, { utterance, reply }].slice(-MAX_TURNS);
+    this.declined = response.declined.filter(isDeclinable);
+    this.reply.set(reply);
+    return true;
+  }
+
+  /** A card read on Edit person updates the person who exists; anywhere else it is a new person. */
+  private cardMode(): AssistantMode {
+    return this.scanOnly() ? 'update' : 'add';
   }
 
   private onMicState(state: string | undefined): void {
@@ -568,6 +843,9 @@ export class AssistantPanelComponent implements OnInit {
     this.declined = [];
     this.reply.set('');
     this.errorKey.set(null);
+    this.cardUploadIds.set([]);
+    this.front.set(null);
+    this.back.set(null);
   }
 
   /** Says why; the form and the box are left as they were. */

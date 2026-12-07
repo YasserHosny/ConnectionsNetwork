@@ -237,6 +237,9 @@ def test_unknown_timezone_is_an_error(tmp_path: Path) -> None:
         ("max_audio_seconds", 0),
         ("max_audio_seconds", 601),
         ("effort", "extreme"),
+        ("max_images", -1),
+        ("max_images", 5),
+        ("max_image_bytes", 0),
     ],
 )
 def test_use_case_bounds_are_enforced(tmp_path: Path, field: str, value: object) -> None:
@@ -244,6 +247,18 @@ def test_use_case_bounds_are_enforced(tmp_path: Path, field: str, value: object)
 
     with pytest.raises(ConfigError, match=rf"person_add\.{field}"):
         load_config(path, ENV)
+
+
+def test_images_default_to_none(tmp_path: Path) -> None:
+    case = load_config(write(tmp_path), ENV).apps["connections"].use_cases["person_add"]
+    assert (case.max_images, case.max_image_bytes) == (0, 1_500_000)
+
+
+def test_max_images_loads(tmp_path: Path) -> None:
+    path = write(tmp_path, lambda d: use_case(d).update(max_images=2, max_image_bytes=1_000_000))
+
+    case = load_config(path, ENV).apps["connections"].use_cases["person_add"]
+    assert (case.max_images, case.max_image_bytes) == (2, 1_000_000)
 
 
 def test_unknown_field_is_an_error(tmp_path: Path) -> None:
@@ -334,10 +349,19 @@ def test_committed_files_load() -> None:
         assert "claude-sonnet-5-5" in cfg.pricing
         # Room for the API's 55 000-character turn budget (apps/api assistant/service.py).
         assert cfg.apps["connections"].use_cases["person_add"].max_input_chars == 60_000
+        # Card scan is a second use case of the same app; only it takes images.
+        assert person_add.max_images == 0
+        person_scan = cfg.apps["connections"].use_cases["person_scan"]
+        # Set from the card trial of 2026-12-07 (follow-ups, V16).
+        assert (person_scan.model, person_scan.effort) == ("claude-sonnet-5-5", "medium")
+        assert person_scan.max_output_tokens == 2000
+        assert person_scan.max_images == 2
+        assert person_scan.max_image_bytes == 1_500_000
 
     local = load_config(CONFIG_DIR / "local.yaml", FAKE_ENV)
     assert set(local.apps) == {"connections", "connections-trial"}
     assert local.apps["connections-trial"].use_cases["eval"].model == "per-request"
+    assert local.apps["connections-trial"].use_cases["eval"].max_images == 2
     production = load_config(CONFIG_DIR / "production.yaml", FAKE_ENV)
     assert set(production.apps) == {"connections"}
     # The owner's caps; the Anthropic workspace limit ($16) sits just above them and the trial's.

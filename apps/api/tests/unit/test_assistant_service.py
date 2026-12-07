@@ -2,11 +2,17 @@
 
 from __future__ import annotations
 
+from datetime import date
 from typing import Any
 from uuid import uuid4
 
 import pytest
 
+from connections_api.modules.assistant.card_prompt import (
+    CARD_SYSTEM_PROMPT,
+    CardImage,
+    build_card_message,
+)
 from connections_api.modules.assistant.fields import FormState
 from connections_api.modules.assistant.gateway import AssistantError
 from connections_api.modules.assistant.prompt import (
@@ -20,11 +26,13 @@ from connections_api.modules.assistant.prompt import (
 )
 from connections_api.modules.assistant.schemas import (
     Budget,
+    CardDraftRequest,
+    CardDraftResponse,
     GatewayResult,
     PersonDraftRequest,
     PersonDraftResponse,
 )
-from connections_api.modules.assistant.service import INPUT_CHAR_BUDGET, draft_person
+from connections_api.modules.assistant.service import INPUT_CHAR_BUDGET, draft_card, draft_person
 from connections_api.modules.people.schemas import SkillCategory
 
 BUDGET = Budget(used_usd=1.0, cap_usd=10.0, warning=False)
@@ -235,3 +243,346 @@ def test_a_turn_too_large_even_without_history_is_413_and_never_sent() -> None:
     assert excinfo.value.status_code == 413
     assert excinfo.value.code == "assistant_input_too_large"
     assert llm.last == {}
+
+
+# --- draft_card: a scanned card through person_scan (card-scan plan, Task 6) -------------------
+
+TODAY = date(2026, 12, 7)
+FRONT = CardImage(media_type="image/jpeg", data=b"\xff\xd8\xff front")
+BACK = CardImage(media_type="image/jpeg", data=b"\xff\xd8\xff back")
+UPLOAD_ID = uuid4()
+
+
+def card_req(**overrides: object) -> CardDraftRequest:
+    data: dict[str, Any] = {"form": {}, "mode": "add"}
+    return CardDraftRequest.model_validate({**data, **overrides})
+
+
+def run_card(
+    output: object, images: list[CardImage] | None = None, **overrides: object
+) -> tuple[CardDraftResponse, FakeLlm]:
+    llm = FakeLlm(output)
+    r = draft_card(
+        gateway=llm,  # type: ignore[arg-type]
+        vocabulary=VOCAB,
+        admin_person_id=uuid4(),
+        req=card_req(**overrides),
+        images=images if images is not None else [FRONT, BACK],
+        today=TODAY,
+        upload_id=UPLOAD_ID,
+    )
+    return r, llm
+
+
+def changes_of(**changes: object) -> dict[str, object]:
+    return {"changes": changes, "reply": "", "declined": []}
+
+
+def test_card_goes_to_person_scan_with_the_card_prompt_and_the_image_message() -> None:
+    form = FormState(nameLatin="Sara")
+    r, llm = run_card(
+        changes_of(profession="Engineer"),
+        form=form.model_dump(),
+        declined=["phone"],
+    )
+
+    assert llm.last["use_case"] == "person_scan"
+    assert llm.last["system"] == CARD_SYSTEM_PROMPT
+    assert llm.last["output_schema"] == OUTPUT_SCHEMA
+    assert llm.last["context"] == build_context(VOCAB, form, ["phone"])
+    assert llm.last["messages"] == [build_card_message([FRONT, BACK], "add", TODAY)]
+    assert r.card_upload_id == UPLOAD_ID
+    assert r.changes["profession"] == "Engineer"
+
+
+def test_history_turns_come_before_the_card_and_no_utterance_is_added() -> None:
+    history = [{"utterance": "hi", "reply": "who?"}, {"utterance": "a friend", "reply": ""}]
+
+    _, llm = run_card(changes_of(), images=[FRONT], history=history)
+
+    assert llm.last["messages"] == [
+        {"role": "user", "content": "hi"},
+        {"role": "assistant", "content": "who?"},
+        {"role": "user", "content": "a friend"},
+        build_card_message([FRONT], "add", TODAY),
+    ]
+
+
+def test_card_history_is_trimmed_oldest_first_under_the_budget() -> None:
+    vocabulary = _big_vocabulary(400)
+    llm = FakeLlm(changes_of())
+
+    draft_card(
+        gateway=llm,  # type: ignore[arg-type]
+        vocabulary=vocabulary,
+        admin_person_id=uuid4(),
+        req=card_req(history=_long_turns(10)),
+        images=[FRONT],
+        today=TODAY,
+        upload_id=UPLOAD_ID,
+    )
+
+    messages = llm.last["messages"]
+    assert isinstance(messages, list)
+    texts = [m["content"] for m in messages[:-1]] + [messages[-1]["content"][-1]["text"]]
+    sent = len(CARD_SYSTEM_PROMPT) + len(str(llm.last["context"])) + sum(len(t) for t in texts)
+    assert sent <= INPUT_CHAR_BUDGET
+    assert messages[0]["role"] == "user"
+    assert not any(
+        isinstance(m["content"], str) and m["content"].startswith("turn 0 ") for m in messages
+    )
+    assert messages[-1] == build_card_message([FRONT], "add", TODAY)
+
+
+def test_a_card_turn_too_large_even_without_history_is_413_and_never_sent() -> None:
+    llm = FakeLlm(changes_of())
+
+    with pytest.raises(AssistantError) as excinfo:
+        draft_card(
+            gateway=llm,  # type: ignore[arg-type]
+            vocabulary=_big_vocabulary(1500),
+            admin_person_id=uuid4(),
+            req=card_req(),
+            images=[FRONT],
+            today=TODAY,
+            upload_id=UPLOAD_ID,
+        )
+
+    assert excinfo.value.code == "assistant_input_too_large"
+    assert llm.last == {}
+
+
+# Strength.
+
+
+def test_add_mode_sets_just_met_when_the_draft_sets_no_strength() -> None:
+    r, _ = run_card(changes_of(nameLatin="Sara"))
+
+    assert r.changes == {"nameLatin": "Sara", "strength": "just_met"}
+
+
+def test_add_mode_keeps_a_strength_the_draft_sets() -> None:
+    r, _ = run_card(changes_of(strength="weak"))
+
+    assert r.changes == {"strength": "weak"}
+
+
+def test_add_mode_never_overrides_a_strength_the_form_already_has() -> None:
+    r, _ = run_card(changes_of(nameLatin="Sara"), form={"strength": "strong"})
+
+    assert r.changes == {"nameLatin": "Sara"}
+
+
+def test_add_mode_never_clears_strength() -> None:
+    r, _ = run_card(
+        {"changes": {}, "cleared": ["strength"], "reply": "", "declined": []},
+        form={"strength": "strong"},
+    )
+
+    assert "strength" not in r.changes
+
+
+def test_add_mode_keeps_a_strength_the_admin_already_chose_over_the_drafts() -> None:
+    r, _ = run_card(changes_of(strength="weak", city="Cairo"), form={"strength": "strong"})
+
+    assert r.changes == {"city": "Cairo"}
+
+
+def test_add_mode_sets_no_strength_when_connected_to_someone_else() -> None:
+    r, _ = run_card(changes_of(strength="strong", city="Cairo"), form={"connectedToAdmin": False})
+
+    assert r.changes == {"city": "Cairo"}
+
+
+@pytest.mark.parametrize("strength", ["strong", "just_met"])
+def test_update_mode_drops_any_strength_change(strength: str) -> None:
+    r, _ = run_card(changes_of(strength=strength, city="Cairo"), mode="update")
+
+    assert r.changes == {"city": "Cairo"}
+
+
+def test_update_mode_never_clears_strength() -> None:
+    r, _ = run_card(
+        {"changes": {}, "cleared": ["strength"], "reply": "", "declined": []},
+        form={"strength": "weak"},
+        mode="update",
+    )
+
+    assert r.changes == {}
+
+
+def test_update_mode_never_clears_a_saved_field() -> None:
+    r, _ = run_card(
+        {
+            "changes": {"profession": "Engineer"},
+            "cleared": ["city", "headline", "seniority", "availableFor", "contacts", "adminNotes"],
+            "reply": "",
+            "declined": [],
+        },
+        form={
+            "city": "Cairo",
+            "headline": "Lead",
+            "seniority": "manager",
+            "availableFor": ["freelance"],
+        },
+        mode="update",
+    )
+
+    assert r.changes == {"profession": "Engineer"}
+
+
+def test_update_mode_never_blanks_a_saved_text_field() -> None:
+    r, _ = run_card(
+        changes_of(organization="   ", headline="", city="Giza"),
+        form={"organization": "Acme", "headline": "Lead", "city": "Cairo"},
+        mode="update",
+    )
+
+    assert r.changes == {"city": "Giza"}
+
+
+def test_add_mode_takes_blank_text_as_returned() -> None:
+    r, _ = run_card(changes_of(organization="  ", nameLatin="Sara"))
+
+    assert r.changes["organization"] == ""
+
+
+def test_update_mode_drops_a_connection_note() -> None:
+    r, _ = run_card(changes_of(connectionNote="Met at a fair", city="Cairo"), mode="update")
+
+    assert r.changes == {"city": "Cairo"}
+
+
+# The merge guard: a scan never loses the admin's notes or (in update mode) list items.
+
+OLD_NOTES = "Met at the Cairo fair.\nLikes tea."
+BLOCK = "From the card (2026-12-07):\nNational ID: 123"
+
+
+@pytest.mark.parametrize("mode", ["add", "update"])
+def test_notes_that_keep_the_old_text_verbatim_pass_unchanged(mode: str) -> None:
+    value = f"{OLD_NOTES}\n\n{BLOCK}"
+
+    r, _ = run_card(changes_of(adminNotes=value), form={"adminNotes": OLD_NOTES}, mode=mode)
+
+    assert r.changes["adminNotes"] == value
+
+
+@pytest.mark.parametrize("mode", ["add", "update"])
+def test_a_returned_block_alone_is_appended_to_the_old_notes(mode: str) -> None:
+    r, _ = run_card(changes_of(adminNotes=BLOCK), form={"adminNotes": OLD_NOTES}, mode=mode)
+
+    assert r.changes["adminNotes"] == f"{OLD_NOTES}\n\n{BLOCK}"
+
+
+def test_altered_old_text_is_cut_at_a_line_and_the_rest_appended() -> None:
+    # The model dropped the old notes' last full stop: the matching first line is cut off, the
+    # rest (the altered line and the block) is appended, so nothing of the old notes is lost.
+    returned = f"Met at the Cairo fair.\nLikes tea\n\n{BLOCK}"
+
+    r, _ = run_card(changes_of(adminNotes=returned), form={"adminNotes": OLD_NOTES})
+
+    assert r.changes["adminNotes"] == f"{OLD_NOTES}\n\nLikes tea\n\n{BLOCK}"
+
+
+def test_notes_are_never_cleared_by_a_scan() -> None:
+    r, _ = run_card(
+        {"changes": {}, "cleared": ["adminNotes"], "reply": "", "declined": []},
+        form={"adminNotes": OLD_NOTES},
+        mode="update",
+    )
+
+    assert "adminNotes" not in r.changes
+
+
+def test_notes_over_the_limit_once_merged_are_dropped_not_cut() -> None:
+    old = "o" * 3000
+
+    r, _ = run_card(changes_of(adminNotes="n" * 1500), form={"adminNotes": old})
+
+    assert "adminNotes" not in r.changes
+    assert r.dropped_count == 1
+
+
+def test_notes_on_an_empty_form_are_taken_as_returned() -> None:
+    r, _ = run_card(changes_of(adminNotes=BLOCK))
+
+    assert r.changes["adminNotes"] == BLOCK
+
+
+EXISTING = {
+    "contacts": [
+        {"kind": "phone", "value": "+201000000001"},
+        {"kind": "email", "value": "old@example.com"},
+    ],
+    "socialLinks": [{"kind": "website", "url": "https://old.example.com"}],
+    "skills": [{"label": "Backend", "category": "technical", "level": None}],
+    "industries": ["Fintech"],
+}
+
+
+def test_update_mode_re_adds_every_existing_list_item_the_draft_dropped() -> None:
+    r, _ = run_card(
+        changes_of(
+            contacts=[
+                {"kind": "email", "value": "old@example.com"},
+                {"kind": "phone", "value": "+201000000002"},
+            ],
+            socialLinks=[{"kind": "linkedin", "url": "https://linkedin.com/in/sara"}],
+            skills=[{"label": "Welding", "category": "technical"}],
+            industries=["Banking"],
+        ),
+        form=EXISTING,
+        mode="update",
+    )
+
+    # The admin's items first, in their order; the card's new ones after.
+    assert r.changes["contacts"] == [
+        {"kind": "phone", "value": "+201000000001"},
+        {"kind": "email", "value": "old@example.com"},
+        {"kind": "phone", "value": "+201000000002"},
+    ]
+    assert r.changes["socialLinks"] == [
+        {"kind": "website", "url": "https://old.example.com"},
+        {"kind": "linkedin", "url": "https://linkedin.com/in/sara"},
+    ]
+    assert r.changes["skills"] == [
+        {"label": "Backend", "category": "technical", "level": None},
+        {"label": "Welding", "category": "technical", "level": None},
+    ]
+    assert r.changes["industries"] == ["Fintech", "Banking"]
+    assert r.new_skills == ["Welding"]
+
+
+def test_update_mode_keeps_the_drafts_version_of_an_existing_item() -> None:
+    r, _ = run_card(
+        changes_of(skills=[{"label": "back-end", "category": "technical", "level": "expert"}]),
+        form=EXISTING,
+        mode="update",
+    )
+
+    assert r.changes["skills"] == [{"label": "Backend", "category": "technical", "level": "expert"}]
+
+
+def test_update_mode_drops_a_list_change_that_only_removes_items() -> None:
+    r, _ = run_card(
+        {
+            "changes": {"contacts": [{"kind": "phone", "value": "+201000000001"}]},
+            "cleared": ["industries"],
+            "reply": "",
+            "declined": [],
+        },
+        form=EXISTING,
+        mode="update",
+    )
+
+    assert "contacts" not in r.changes
+    assert "industries" not in r.changes
+
+
+def test_add_mode_lists_are_taken_as_returned() -> None:
+    contacts = [{"kind": "phone", "value": "+201000000002"}]
+
+    r, _ = run_card(changes_of(contacts=contacts), form=EXISTING)
+
+    assert r.changes["contacts"] == contacts

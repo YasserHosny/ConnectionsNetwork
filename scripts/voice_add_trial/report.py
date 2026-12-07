@@ -39,6 +39,10 @@ planned no browser extraction (`planned_sources`) is picked on written rows, wit
 recordings" note. A failing browser case is listed with its browser CER, so a speech failure can
 be told from a model one.
 
+Card rows (source `card`, from `run.py --cards`) are a separate comparison with their own table and
+their own pick (`pick_cards`): the same rule (invented 0, overwritten 0, field accuracy >= 90%,
+the cheapest), over the card cases only, and never mixed into the voice pick above.
+
 The report prints counts, field names, case ids, gateway error codes and per-case error rates
 only: never a transcript, a model reply or any other answer text. results.json keeps each row's
 parsed answer (`draft`) for regrade.py; the report reads nothing from it.
@@ -57,8 +61,8 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
-WRITTEN, BROWSER = "written", "browser"
-SOURCE_ORDER = {WRITTEN: 0, BROWSER: 1}
+WRITTEN, BROWSER, CARD = "written", "browser", "card"
+SOURCE_ORDER = {WRITTEN: 0, BROWSER: 1, CARD: 2}
 EFFORT_RANK: dict[str | None, int] = {None: 0, "low": 1, "medium": 2, "high": 3}
 # Field accuracy >= 90%, compared exactly in integers: correct * 10 >= total * 9.
 PASS_NUMERATOR, PASS_DENOMINATOR = 9, 10
@@ -228,7 +232,9 @@ def _expected_turns(results: Mapping[str, Any]) -> dict[str, int | None]:
     )
     if isinstance(case_ids, list):
         written = len(case_ids)
-    return {WRITTEN: written, BROWSER: browser}
+    planned_cards = results.get("planned_card_cases")
+    cards = len(planned_cards) if isinstance(planned_cards, list) else None
+    return {WRITTEN: written, BROWSER: browser, CARD: cards}
 
 
 def _planned_sources(results: Mapping[str, Any]) -> list[str]:
@@ -388,7 +394,14 @@ def summarise(results: Mapping[str, Any]) -> Summary:
     }
     unmeasured = _unmeasured(results)
     extraction = {
-        k: _extraction_row(k, groups[k], expected.get(k[2]), cer_of, unmeasured) for k in keys
+        k: _extraction_row(
+            k,
+            groups[k],
+            expected.get(k[2]),
+            cer_of,
+            unmeasured if k[2] in (WRITTEN, BROWSER) else (),
+        )
+        for k in keys
     }
 
     by_provider: dict[str, list[Mapping[str, Any]]] = {}
@@ -512,6 +525,31 @@ def _held(best: ExtractionRow, cheaper: ExtractionRow, on: str) -> str:
         f"{label(best.setting)} passes{on}, but the cheaper {label(cheaper.setting)} was not "
         "measured whole — re-run before choosing."
     )
+
+
+def pick_cards(summary: Summary) -> Pick:
+    """The cheapest setting passing the pick rule on card rows, and why (`CARD` rows only)."""
+    rows = [r for r in summary.extraction.values() if r.source == CARD]
+    if not rows:
+        return Pick(None, "No card rows: the run had no card cases.")
+    rerun = (
+        f"The card comparison is incomplete — re-run before choosing.{_ineligible_note(rows, CARD)}"
+        if any(r.incomplete() for r in rows)
+        else ""
+    )
+    passing = _cheapest_first(r for r in rows if not r.problems())
+    if passing and (cheaper := _cheaper_incomplete(rows, passing[0])) is not None:
+        return Pick(None, f"{rerun} {_held(passing[0], cheaper, ' on cards')}")
+    if passing:
+        best = passing[0]
+        return Pick(
+            best.setting,
+            f"{label(best.setting)} is the cheapest setting with invented 0, overwritten 0 and "
+            f"field accuracy >= 90.0% on cards, at {_cost(best)}.{_ineligible_note(rows, CARD)}",
+        )
+    whole = [r for r in rows if not r.incomplete()]
+    near = _nothing_passes(whole, CARD) if whole else ""
+    return Pick(None, f"{rerun or 'Nothing passes on cards.'}{near}")
 
 
 def pick(summary: Summary) -> Pick:
@@ -707,6 +745,11 @@ def _header(results: Mapping[str, Any]) -> list[str]:
     lines += [
         f"- Run started: {results.get('started_at') or 'unknown'}",
         f"- Prompt: `{results.get('prompt_sha256') or 'unknown'}`",
+        *(
+            [f"- Card prompt: `{results['card_prompt_sha256']}`"]
+            if results.get("card_prompt_sha256")
+            else []
+        ),
         f"- Matrix: {matrix or 'none'}",
         f"- Sources: {', '.join(results.get('sources') or []) or 'none'}",
         "- Cases without a browser transcript (written only): "
@@ -739,13 +782,17 @@ METHOD = [
     "(also model errors).",
     "- A browser pick needs a browser transcript of every case with something to grade. A failing "
     "browser case shows its browser CER: a high one points at speech, not at the model.",
+    "- `card` sends photos of a card (read from the owner's cards folder, kept only on this "
+    "machine) with the card prompt, and is graded like `written`. Its cost includes the photos. "
+    "It has its own table and pick below; the voice pick ignores it.",
     "- A run that planned browser extraction is never picked on written text alone; a setting "
     "with turns not run (against the plan, or graded cases added since the run) is not eligible.",
     "",
 ]
 
 
-def _extraction(summary: Summary) -> list[str]:
+def _extraction(summary: Summary, *, cards: bool = False) -> list[str]:
+    title = "## Card extraction" if cards else "## Extraction"
     head = (
         "Model",
         "Effort",
@@ -786,10 +833,12 @@ def _extraction(summary: Summary) -> list[str]:
             str(r.infra_errors),
         )
         for r in summary.extraction.values()
+        if (r.source == CARD) == cards
     ]
     if not body:
-        return ["## Extraction", "", "No extraction rows.", ""]
-    return ["## Extraction", "", *_table(head, body), ""]
+        only_cards = any(r.source == CARD for r in summary.extraction.values())
+        return [] if cards or only_cards else [title, "", "No extraction rows.", ""]
+    return [title, "", *_table(head, body), ""]
 
 
 def _failing_line(f: FailingCase) -> str:
@@ -894,9 +943,18 @@ def _spend(results: Mapping[str, Any]) -> list[str]:
 
 
 def _pick(summary: Summary) -> list[str]:
-    p = pick(summary)
-    choice = DASH if p.choice is None else label(p.choice)
-    return ["## Pick", "", f"**Choice:** {choice}", "", p.reason, ""]
+    has_cards = any(r.source == CARD for r in summary.extraction.values())
+    has_voice = any(r.source != CARD for r in summary.extraction.values())
+    lines: list[str] = []
+    if has_voice or not has_cards:
+        p = pick(summary)
+        choice = DASH if p.choice is None else label(p.choice)
+        lines += ["## Pick", "", f"**Choice:** {choice}", "", p.reason, ""]
+    if has_cards:
+        c = pick_cards(summary)
+        choice = DASH if c.choice is None else label(c.choice)
+        lines += ["## Card pick", "", f"**Choice:** {choice}", "", c.reason, ""]
+    return lines
 
 
 def load_results(path: Path) -> dict[str, Any]:
@@ -914,6 +972,7 @@ def write(results: dict[str, Any], out_dir: Path) -> Path:
         *_header(results),
         *METHOD,
         *_extraction(summary),
+        *_extraction(summary, cards=True),
         *_failing(summary),
         *_speech(summary),
         *_spend(results),

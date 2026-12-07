@@ -1225,6 +1225,155 @@ describe('PersonFormComponent', () => {
       expect(marked()).toEqual(['skills']);
     });
 
+    describe('in update mode (a card scanned on Edit person)', () => {
+      const EXISTING: Partial<PersonFormValue> = {
+        nameLatin: 'Omar Said',
+        organization: 'Acme',
+        contacts: [{ kind: 'phone', value: '01012345678' }],
+        socialLinks: [{ kind: 'github', url: 'https://github.com/omar' }],
+        skills: [{ label: 'Python', category: 'technical', level: 'good' }],
+        industries: ['Banking'],
+      };
+      const update = (changes: AssistantChanges): boolean => {
+        const applied = form().applyAssistantChanges(changes, [], undefined, 'update');
+        fixture.detectChanges();
+        return applied;
+      };
+
+      it('adds a new phone and keeps the old one, replaces the organization (marked), and leaves strength alone', () => {
+        create({ mode: 'edit', draftKey: 'edit-person:p-7', initial: EXISTING });
+
+        update({
+          contacts: [{ kind: 'phone', value: '01198765432' }],
+          organization: 'Vodafone',
+          strength: 'strong',
+        });
+
+        const value = form().assistantValue();
+        expect(value.contacts).toEqual([
+          { kind: 'phone', value: '01012345678' },
+          { kind: 'phone', value: '01198765432' },
+        ]);
+        expect(value.organization).toBe('Vodafone');
+        expect(value.strength).toBeNull();
+        expect(marked()).toEqual(['contacts', 'organization']);
+      });
+
+      it('adds new links, skills and industries and never removes one', () => {
+        create({ mode: 'edit', draftKey: 'edit-person:p-7', initial: EXISTING });
+
+        update({
+          socialLinks: [{ kind: 'linkedin', url: 'https://linkedin.com/in/omar' }],
+          skills: [{ label: 'Rust', category: 'technical', level: null }],
+          industries: ['Telecom'],
+          contacts: [],
+        });
+
+        const value = form().assistantValue();
+        expect(value.socialLinks).toEqual([
+          { kind: 'github', url: 'https://github.com/omar' },
+          { kind: 'linkedin', url: 'https://linkedin.com/in/omar' },
+        ]);
+        expect(value.skills).toEqual([
+          { label: 'Python', category: 'technical', level: 'good' },
+          { label: 'Rust', category: 'technical', level: null },
+        ]);
+        expect(value.industries).toEqual(['Banking', 'Telecom']);
+        expect(value.contacts).toEqual([{ kind: 'phone', value: '01012345678' }]);
+        expect(marked()).toEqual(['industries', 'skills', 'socialLinks']);
+      });
+
+      it('never clears a saved field, even when the answer clears it', () => {
+        create({
+          mode: 'edit',
+          draftKey: 'edit-person:p-7',
+          initial: { ...EXISTING, city: 'Cairo', seniority: 'manager', availableFor: ['freelance'] },
+        });
+
+        update({
+          organization: null,
+          city: null,
+          seniority: null,
+          availableFor: null,
+          contacts: null,
+          headline: 'Engineer',
+        });
+
+        const value = form().assistantValue();
+        expect(value.organization).toBe('Acme');
+        expect(value.city).toBe('Cairo');
+        expect(value.seniority).toBe('manager');
+        expect(value.availableFor).toEqual(['freelance']);
+        expect(value.contacts).toEqual([{ kind: 'phone', value: '01012345678' }]);
+        expect(value.headline).toBe('Engineer');
+        expect(marked()).toEqual(['headline']);
+      });
+
+      it('never blanks a saved text field, even when the answer is blank', () => {
+        create({ mode: 'edit', draftKey: 'edit-person:p-7', initial: { ...EXISTING, headline: 'Lead' } });
+
+        update({ organization: '   ', headline: '', city: 'Giza' });
+
+        const value = form().assistantValue();
+        expect(value.organization).toBe('Acme');
+        expect(value.headline).toBe('Lead');
+        expect(value.city).toBe('Giza');
+        expect(marked()).toEqual(['city']);
+      });
+
+      it('marks nothing for lists the answer only repeats', () => {
+        create({ mode: 'edit', draftKey: 'edit-person:p-7', initial: EXISTING });
+
+        update({
+          contacts: [{ kind: 'phone', value: ' 010 1234 5678 ' }],
+          socialLinks: [{ kind: 'github', url: 'https://GitHub.com/omar' }],
+          skills: [{ label: 'python', category: 'technical', level: 'expert' }],
+          industries: ['banking'],
+        });
+
+        expect(form().assistantValue().contacts).toEqual([{ kind: 'phone', value: '01012345678' }]);
+        expect(form().assistantValue().skills).toEqual([{ label: 'Python', category: 'technical', level: 'good' }]);
+        expect(marked()).toEqual([]);
+      });
+
+      it('tells links apart by their exact path: only the scheme and host ignore case', () => {
+        create({
+          mode: 'edit',
+          draftKey: 'edit-person:p-7',
+          initial: { ...EXISTING, socialLinks: [{ kind: 'instagram', url: 'https://instagram.com/Omar' }] },
+        });
+
+        update({
+          socialLinks: [
+            { kind: 'instagram', url: ' HTTPS://Instagram.com/Omar ' },
+            { kind: 'instagram', url: 'https://instagram.com/omar' },
+          ],
+        });
+
+        expect(form().assistantValue().socialLinks).toEqual([
+          { kind: 'instagram', url: 'https://instagram.com/Omar' },
+          { kind: 'instagram', url: 'https://instagram.com/omar' },
+        ]);
+      });
+
+      it('fills an empty field', () => {
+        create({ mode: 'edit', draftKey: 'edit-person:p-7', initial: EXISTING });
+
+        update({ city: 'Giza', adminNotes: 'From the card (2026-12-07):\nBlood type: O+' });
+
+        expect(form().assistantValue().city).toBe('Giza');
+        expect(marked()).toEqual(['adminNotes', 'city']);
+      });
+
+      it('add mode still replaces a whole list', () => {
+        create();
+        form().applyAssistantChanges({ contacts: [{ kind: 'phone', value: '0101' }] }, []);
+        form().applyAssistantChanges({ contacts: [{ kind: 'email', value: 'a@b.co' }] }, []);
+
+        expect(form().assistantValue().contacts).toEqual([{ kind: 'email', value: 'a@b.co' }]);
+      });
+    });
+
     it('is kept as a draft after a pause, as typing is, and marks the form dirty', fakeAsync(() => {
       create();
 

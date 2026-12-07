@@ -322,6 +322,49 @@ Plan: `docs/superpowers/plans/2026-12-03-voice-add.md`. Turning it on:
   values, and replies ok 100% and 95.2%. Case 21 set strength correctly in both runs. The only
   failure is case 3 (a lone first name), unchanged. Trial cost about $0.19. Cost if wrong: a
   contact's strength is left unset where the owner did set it.
+- **V16, card scan (2026-12-07).** A photo of a business card (up to two images, front and back)
+  becomes a draft person through the `person_scan` use case, which shares the connections app's
+  caps. From a person's page the same scan updates a saved person. The card prompt is the voice
+  prompt plus a card section, so voice add is unchanged.
+  - *Card trial (2026-12-07, the owner's two real cards, both on one page and cropped).* Cases:
+    card-01 (a Latin business card), card-02 (an Arabic car-dealer card: title م., one number
+    marked WhatsApp, a landline, an email, an address) and card-01-update (an update scan over a
+    saved person). Sonnet 5.5 medium: 100% field accuracy, 0 invented, $0.0080 a card, at most
+    565 output tokens. Sonnet 5.5 low: 94.7%. Haiku 4.5: 73.7% with 2 invented values (a website
+    and a city), not fit. So `person_scan` is `claude-sonnet-5-5`, effort `medium`,
+    `max_output_tokens` 2000 (the values it started with).
+  - *Voice trial on the final prompt.* Sonnet medium, 23 written cases, two runs: 98.2% and
+    98.2%, 0 invented. A clause about a secondhand contact (someone the owner heard of but has
+    not met) was tried in rule 4 and measurably stopped lone first names being filled in (case 14:
+    5 of 5 calls on main, 1 of 5 with the clause; case 22: 5 of 5 against 0 of 5), so it was
+    reverted. Rule 4 is main's wording. A secondhand contact may therefore come out `just_met`,
+    which is the owner's meaning ("may know nothing about this person"); it is marked and
+    editable.
+  - *The builder's calls.* The service-role key is held only by the API (`SUPABASE_STORAGE_KEY` on
+    `connections-api`); the web container never has it. The bucket `person-cards` is created by
+    migration `20261207000003` (private, `image/jpeg` only, 1.5 MB). The thumbnail is made on the
+    device. Cards are attached after the person is saved, and a failed attach never fails the
+    save. The server accepts JPEG only. A `card_upload` claim marker (`claimed_at`, `card_prefix`)
+    means every stored object is covered by the 24-hour sweep, even when a save stops half-way.
+    The sweep runs on the scan request, before the gateway call, so it takes at most two expired
+    uploads a scan (oldest first): an expired upload goes with the network's next scans, not at
+    the 24-hour mark.
+    Images are served only through the API, as `data:` URLs, so the CSP is unchanged. Update scans
+    merge on the server: items the model dropped are added back, strength is never changed, and
+    the notes guard applies. Cost if wrong: a card to re-scan, or a detail to fix by hand.
+  - *Open, the owner's decision.* The Arabic button label "مسح كارت" may read as "erase a card"
+    (مسح can mean wipe). Suggested: "صوّر كارت" (photograph a card). It stays as is until the
+    owner chooses.
+  - *Open: card photos a failed delete leaves behind.* Log redaction masks digit runs, so the
+    UUIDs in the prefix that `card objects delete failed` logs cannot be read back, and nothing
+    retries that delete. For now the reconciliation query in `docs/operations/backup-restore.md`
+    finds such folders by hand. Later: log the ids in a form the redaction filter passes, or keep
+    failed deletes in a durable retry table that a sweep works through.
+  - *For the v0.3 members work.* A member can read the `admin_notes` of the people they created
+    (RLS is per row, not per column; see the note in migration `20261119000005`). A card scan now
+    puts the card's ID block (national ID, date of birth, blood type) into `admin_notes`, so a
+    member who reads a person they created would see it. Decide before members get API access to
+    people: hide `admin_notes` from members in the API, or keep the ID block somewhere else.
 
 ### Turned on in production (2026-12-05)
 

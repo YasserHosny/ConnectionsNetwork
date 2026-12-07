@@ -1,0 +1,40 @@
+# The format of the card trial's cases file: copy it to cards/cards.yaml (gitignored), put the
+# photos next to it, and replace this fictional case with the owner's own cards. Same case format
+# as cases.yaml, with `images` instead of `say`:
+#
+#   images: one or two JPEG photos, front first, paths relative to this file's folder
+#   mode:   add (the default: a new person) or update (needs start_from: the person already saved,
+#           an earlier case; it need not have photos, its `expect` is the saved form)
+#
+# A card case has no `say` and no `history_reply`. What a card holds that has no form field goes
+# in adminNotes: expect it with {contains: ["..."]}. Every value expected must be printed on the
+# card. A field the card does not print is `empty` (the model must not invent it).
+vocabulary:
+  skills:
+    - {label: Backend, category: technical}
+  industries: []
+
+cases:
+  - id: example-business-card
+    images: [front.jpg, back.jpg]
+    mode: add
+    expect:
+      nameAr: empty
+      nameLatin: ["Sara Nabil"]
+      strength: [just_met]
+      seniority: any
+      headline: any
+      connectionNote: empty
+      organization: ["Nile Data Co."]
+      profession: ["Data Engineer"]
+      skills: any
+      industries: any
+      city: empty
+      country: empty
+      availableFor: any
+      contacts:
+        - {kind: phone, value: "+20 100 000 0000"}
+        - {kind: email, value: "sara@example.com"}
+      socialLinks: any
+      adminNotes: {contains: ["From the card"]}
+    reply_not_asks: [strength]

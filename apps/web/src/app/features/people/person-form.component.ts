@@ -4,12 +4,15 @@ import {
   Component,
   DestroyRef,
   computed,
+  effect,
   Injector,
   OnInit,
   inject,
   input,
   output,
   signal,
+  untracked,
+  viewChild,
   viewChildren,
 } from '@angular/core';
 import {
@@ -52,7 +55,7 @@ import { DraftStore } from '../../core/draft.store';
 import { IDEMPOTENCY_KEY_PATTERN, newIdempotencyKey } from '../../core/idempotency';
 import { ConfirmDialog, type ConfirmDialogData } from '../../layout/confirm.dialog';
 import { AssistantPanelComponent } from './assistant/assistant-panel.component';
-import type { AssistantChanges, AssistantFormHost } from './assistant/assistant.model';
+import type { AssistantChanges, AssistantFormHost, AssistantMode } from './assistant/assistant.model';
 import { type PersonErrorMessage, personErrorMessage } from './person-errors';
 import {
   AVAILABLE_FOR_OPTIONS,
@@ -94,6 +97,54 @@ const ALWAYS_SHOWN: ReadonlySet<AssistantField> = new Set(['nameAr', 'nameLatin'
 /** Fields that describe the connection to `connectTo`, not the person: an answer about another target misses. */
 const CONNECTION_FIELDS: ReadonlySet<AssistantField> = new Set(['strength', 'connectionNote']);
 
+/** Spaces and letter case do not count ("010 1234" is "0101234", "Sara@X.com" is "sara@x.com"). */
+const looseText = (text: string): string => text.replace(/\s+/g, '').toLowerCase();
+/**
+ * A link as typed, apart from surrounding spaces and the case of its scheme and host: the path is
+ * the person's handle, and `/@Omar` and `/@omar` may be two accounts.
+ */
+const linkText = (url: string): string =>
+  url.trim().replace(/^([a-z][a-z\d+.-]*:\/\/)?([^/?#]*)/i, (head) => head.toLowerCase());
+
+/** One part of what tells two list items apart: the property, and how to compare it. */
+type IdentityPart = readonly [string, (text: string) => string];
+
+/**
+ * The lists update mode adds to, and what tells two of their items apart: contacts by kind and
+ * value, social links by kind and url, skills and industries by label. The last part of each is
+ * the one a blank row leaves empty.
+ */
+const LIST_IDENTITY = {
+  contacts: [['kind', looseText], ['value', looseText]],
+  socialLinks: [['kind', looseText], ['url', linkText]],
+  skills: [['label', looseText]],
+  industries: [['label', looseText]],
+} as const satisfies Partial<Record<keyof PersonFormValue, readonly IdentityPart[]>>;
+type ListField = keyof typeof LIST_IDENTITY;
+type ListItem = Readonly<Record<string, unknown>>;
+const isListField = (field: string): field is ListField => field in LIST_IDENTITY;
+const identityPart = (item: ListItem, [name, normalise]: IdentityPart): string => {
+  const value = item[name];
+  return typeof value === 'string' ? normalise(value) : '';
+};
+
+/**
+ * `current` plus each item of `given` it does not have yet, in the field's control shape. Nothing
+ * is ever removed. With nothing new it is `current` itself (blank rows too), so it is not marked.
+ */
+function unionList(field: ListField, current: readonly ListItem[], given: readonly ListItem[]): readonly ListItem[] {
+  const parts: readonly IdentityPart[] = LIST_IDENTITY[field];
+  const key = (item: ListItem) => parts.map((part) => identityPart(item, part)).join('\u0000');
+  const blank = (item: ListItem) => identityPart(item, parts[parts.length - 1]) === '';
+  const seen = new Set(current.filter((item) => !blank(item)).map(key));
+  const added = given.filter((item) => {
+    if (blank(item) || seen.has(key(item))) return false;
+    seen.add(key(item));
+    return true;
+  });
+  return added.length ? [...current.filter((item) => !blank(item)), ...added] : current;
+}
+
 const toSkillTags = (skills: readonly SkillInput[]): TagValue[] =>
   skills.map((s) => ({ label: s.label, category: s.category, level: s.level ?? null }));
 const toIndustryTags = (industries: readonly string[]): TagValue[] =>
@@ -128,7 +179,16 @@ interface DraftMeta {
   /** Whose draft it is (the contributor link's token digest), when the form is given a `draftOwner`. */
   draftOwner?: string;
   savedAt?: string;
+  /**
+   * The card uploads read but not attached yet, so a Save or Retry after a reload still attaches
+   * them; `cardUploadsFor` is the draft key they were read under (they are dropped elsewhere).
+   */
+  cardUploads?: string[];
+  cardUploadsFor?: string;
 }
+
+/** What a stored card upload id may look like (the API's are UUIDs). */
+const UPLOAD_ID_PATTERN = /^[\w-]{1,64}$/;
 
 const nameRequired = (group: AbstractControl): ValidationErrors | null =>
   hasName({ nameAr: group.get('nameAr')?.value ?? '', nameLatin: group.get('nameLatin')?.value ?? '' })
@@ -146,7 +206,8 @@ const nameRequired = (group: AbstractControl): ValidationErrors | null =>
  * or server error, or because the session ended (401, `mfa_required`), the value is kept on this
  * device under `draftKey` and a retry is offered; a draft found on open is restored; a successful
  * save clears it. A draft given a `draftOwner` is restored only for that owner, and one older than
- * `draftMaxAgeDays` is dropped.
+ * `draftMaxAgeDays` is dropped. A card read is kept at once, with the ids of its pending uploads,
+ * so Save or Retry after a reload still attaches it.
  *
  * Every submission carries an Idempotency-Key (the submitter's second argument): the same key on
  * a retry, and in the draft, so resubmitting after a lost answer never creates the person twice.
@@ -194,8 +255,9 @@ const nameRequired = (group: AbstractControl): ValidationErrors | null =>
       }
     </ng-template>
 
-    @if (assistant() && mode() === 'add' && !contributor()) {
-      <app-assistant-panel [form]="this" />
+    <!-- Adding: the full assistant. Editing: only scanning a card, and only when asked for. -->
+    @if (assistant() && !contributor() && (mode() === 'add' || assistantScanOnly())) {
+      <app-assistant-panel [form]="this" [scanOnly]="assistantScanOnly()" />
     }
 
     <form [formGroup]="form" (ngSubmit)="submit()" novalidate>
@@ -636,6 +698,12 @@ export class PersonFormComponent implements OnInit, AssistantFormHost {
    * `applyAssistantChanges`, which marks what it changed.
    */
   readonly assistant = input(false);
+  /**
+   * With `assistant`: only the card controls (Edit person's "Scan card"). Its reads update the
+   * person: lists only grow and the strength is never changed. On edit this is the only way the
+   * assistant shows.
+   */
+  readonly assistantScanOnly = input(false);
 
   private readonly fb = inject(FormBuilder).nonNullable;
   // Looked up on first use: a contributor's form never needs the admin client (or its session).
@@ -645,6 +713,7 @@ export class PersonFormComponent implements OnInit, AssistantFormHost {
   private readonly destroyRef = inject(DestroyRef);
   private readonly dialog = inject(MatDialog);
   private readonly tagInputs = viewChildren(TagInputComponent);
+  private readonly assistantPanel = viewChild(AssistantPanelComponent);
   /** This submission's Idempotency-Key, from the first attempt until it succeeds. */
   private idempotencyKey: string | null = null;
   /** The create that failed, exactly as it was sent: what Retry resends while `locked`. */
@@ -653,6 +722,8 @@ export class PersonFormComponent implements OnInit, AssistantFormHost {
   private readonly openedGeneration = this.drafts.generation;
   /** An edit not yet kept as a draft (the pause has not passed). */
   private typedPending = false;
+  /** Card uploads a restored draft carried (read before a reload): attached like the panel's. */
+  private readonly restoredCardUploads = signal<readonly string[]>([]);
   /** True while the assistant's own patch runs: its changes are not the admin's edits. */
   private assistantPatching = false;
   private readonly marked = signal<ReadonlySet<string>>(new Set());
@@ -766,6 +837,13 @@ export class PersonFormComponent implements OnInit, AssistantFormHost {
           if (!this.assistantPatching) this.unmark(field);
         });
     }
+    // A card read is kept at once, even when it changed no field: Save must still attach it.
+    effect(
+      () => {
+        if (this.assistantPanel()?.cardUploadIds().length) untracked(() => this.keepTypedDraft());
+      },
+      { injector: this.injector },
+    );
     const flush = () => {
       if (this.typedPending) this.keepTypedDraft();
     };
@@ -774,6 +852,16 @@ export class PersonFormComponent implements OnInit, AssistantFormHost {
       window.removeEventListener('pagehide', flush);
       flush();
     });
+  }
+
+  /**
+   * The card uploads the assistant read, for the page to attach once the save succeeds: the
+   * panel's, and those a restored draft carried (read before a reload). They are kept with the
+   * draft and dropped with it (Discard, Start over) and after a successful save.
+   */
+  cardUploads(): readonly string[] {
+    const read = this.assistantPanel()?.cardUploadIds() ?? [];
+    return [...new Set([...this.restoredCardUploads(), ...read])];
   }
 
   /** The form as it stands, for the assistant (blank rows included: the panel drops them). */
@@ -795,9 +883,19 @@ export class PersonFormComponent implements OnInit, AssistantFormHost {
    * strength is never applied while the person is connected to someone other than the admin (the
    * API drops it too).
    *
+   * `update` mode (a card scanned for a person who exists; the API merges the same way, this is a
+   * second guard): contacts, social links, skills and industries keep every item they have and
+   * take only the new ones; the strength and connection note are never applied. Other fields are
+   * filled or replaced as in `add`.
+   *
    * Returns false, changing nothing, while `assistantBlocked()`; true once applied.
    */
-  applyAssistantChanges(changes: AssistantChanges, newSkills: readonly string[], sent?: PersonFormValue): boolean {
+  applyAssistantChanges(
+    changes: AssistantChanges,
+    newSkills: readonly string[],
+    sent?: PersonFormValue,
+    mode: AssistantMode = 'add',
+  ): boolean {
     if (this.assistantBlocked()) return false;
     const empty = emptyPersonFormValue();
     const given = <K extends AssistantField>(field: K): PersonFormValue[K] =>
@@ -807,7 +905,13 @@ export class PersonFormComponent implements OnInit, AssistantFormHost {
     const editedSinceSent = (field: AssistantField): boolean =>
       sent !== undefined && JSON.stringify(now[field]) !== JSON.stringify(sent[field]);
     const targetChanged = sent !== undefined && JSON.stringify(now.connectTo) !== JSON.stringify(sent.connectTo);
+    // Update mode fills or replaces, never removes (spec 4.1): a cleared or blank field is skipped.
+    const blank = (field: AssistantField): boolean => {
+      const value = changes[field];
+      return value === null || (typeof value === 'string' && value.trim() === '');
+    };
     const skipped = (field: AssistantField): boolean =>
+      (mode === 'update' && (CONNECTION_FIELDS.has(field) || blank(field))) ||
       editedSinceSent(field) ||
       (targetChanged && CONNECTION_FIELDS.has(field)) ||
       (field === 'strength' && now.connectTo !== null);
@@ -816,10 +920,14 @@ export class PersonFormComponent implements OnInit, AssistantFormHost {
     try {
       for (const field of ASSISTANT_FIELDS) {
         if (changes[field] === undefined || skipped(field)) continue;
-        const next = toControlValue(field, given(field));
+        const answer = toControlValue(field, given(field));
+        const next =
+          mode === 'update' && isListField(field)
+            ? unionList(field, current[field] as unknown as readonly ListItem[], answer as readonly ListItem[])
+            : answer;
         if (JSON.stringify(next) === JSON.stringify(current[field])) continue;
-        if (field === 'socialLinks') this.setSocialLinks(given('socialLinks'));
-        else if (field === 'contacts') this.setContacts(given('contacts'));
+        if (field === 'socialLinks') this.setSocialLinks(next as SocialLinkInput[]);
+        else if (field === 'contacts') this.setContacts(next as ContactInput[]);
         else (this.form.controls[field] as AbstractControl).setValue(next);
         changed.push(field);
       }
@@ -880,6 +988,7 @@ export class PersonFormComponent implements OnInit, AssistantFormHost {
   protected discardDraft(): void {
     this.drafts.clear(this.draftKey());
     this.idempotencyKey = null;
+    this.restoredCardUploads.set([]);
     this.apply(this.startingValue());
     this.clearAssistantMarks();
     this.resets.update((n) => n + 1);
@@ -936,6 +1045,7 @@ export class PersonFormComponent implements OnInit, AssistantFormHost {
         if (confirmed !== true || !failed || this.busy()) return;
         this.drafts.clear(this.draftKey());
         this.idempotencyKey = null;
+        this.restoredCardUploads.set([]);
         // Unlock first: apply() rebuilds the contact and social-link rows, and the add-row
         // helpers refuse to add rows to a locked form.
         this.unlock();
@@ -978,6 +1088,8 @@ export class PersonFormComponent implements OnInit, AssistantFormHost {
           this.unlock();
           this.drafts.clear(this.draftKey());
           this.saved.emit(result);
+          // The page took them while handling `saved`; the next entry starts without them.
+          this.restoredCardUploads.set([]);
         },
         error: (failure: unknown) => this.onFailure(failure, value, key, generation),
       });
@@ -1036,7 +1148,7 @@ export class PersonFormComponent implements OnInit, AssistantFormHost {
     const signedOutSince = this.drafts.generation !== this.openedGeneration;
     if (signedOutSince || this.busy() || this.done() || this.locked()) return;
     const value = this.currentValue();
-    if (JSON.stringify(value) === JSON.stringify(this.startingValue())) {
+    if (JSON.stringify(value) === JSON.stringify(this.startingValue()) && !this.cardUploads().length) {
       this.drafts.clear(this.draftKey());
       return;
     }
@@ -1048,6 +1160,11 @@ export class PersonFormComponent implements OnInit, AssistantFormHost {
     if (idempotencyKey !== null) meta.idempotencyKey = idempotencyKey;
     const owner = this.draftOwner();
     if (owner !== null) meta.draftOwner = owner;
+    const uploads = this.cardUploads();
+    if (uploads.length) {
+      meta.cardUploads = [...uploads];
+      meta.cardUploadsFor = this.draftKey();
+    }
     this.drafts.save(this.draftKey(), { ...value, ...meta });
   }
 
@@ -1071,6 +1188,9 @@ export class PersonFormComponent implements OnInit, AssistantFormHost {
     }
     const key = meta.idempotencyKey;
     this.idempotencyKey = typeof key === 'string' && IDEMPOTENCY_KEY_PATTERN.test(key) ? key : null;
+    // Cards read for another page or person are never attached here.
+    const uploads = meta.cardUploadsFor === this.draftKey() && Array.isArray(meta.cardUploads) ? meta.cardUploads : [];
+    this.restoredCardUploads.set(uploads.filter((id) => typeof id === 'string' && UPLOAD_ID_PATTERN.test(id)));
     return { value, idempotencyKey: this.idempotencyKey };
   }
 

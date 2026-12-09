@@ -1257,6 +1257,27 @@ describe('AssistantPanelComponent', () => {
       expect(form().cardUploads()).toEqual([]);
     });
 
+    it('Clear all, once confirmed after a card read, leaves no Clear all on the empty form', async () => {
+      assistant.scanCard.and.returnValue(of({ ...reply(), card_upload_id: 'up-1' }));
+      create();
+      await scanned();
+      read();
+      fixture.detectChanges();
+
+      (el().querySelector('button.clear-all') as HTMLButtonElement).click();
+      fixture.detectChanges();
+      await fixture.whenStable();
+      (document.querySelector('.dialog-confirm') as HTMLButtonElement).click();
+      for (let i = 0; i < 50 && document.querySelector('mat-dialog-container'); i++) {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+      await fixture.whenStable();
+      fixture.detectChanges();
+
+      expect(form().cardUploads()).toEqual([]);
+      expect(el().querySelector('button.clear-all')).toBeNull();
+    });
+
     it('an answer that arrives after the form was reset is dropped, with its upload', async () => {
       TestBed.inject(DraftStore).save('add-person', { nameLatin: 'Sara Draft', strength: 'strong' });
       const pending = new Subject<CardDraftResponse>();

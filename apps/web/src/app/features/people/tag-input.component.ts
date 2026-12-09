@@ -231,6 +231,8 @@ export class TagInputComponent {
   protected readonly category = signal<SkillCategory | null>(null);
   protected readonly suggestions = signal<TagSuggestion[]>([]);
   protected readonly categoryMissing = signal(false);
+  /** Text typed and not yet added: Save would still add it. */
+  readonly hasPending = computed(() => this.text().trim() !== '');
   protected readonly queries = new Subject<string>();
 
   private readonly trigger = viewChild(MatAutocompleteTrigger);
@@ -285,6 +287,14 @@ export class TagInputComponent {
     if (!label) return null;
     this.add();
     return this.text().trim() ? label : null;
+  }
+
+  /** On a form reset: forgets what is typed and not yet added. */
+  clearPending(): void {
+    this.text.set('');
+    this.category.set(null);
+    this.suggestions.set([]);
+    this.categoryMissing.set(false);
   }
 
   /** A picked suggestion fills in the text and the category it is filed under. */

@@ -841,10 +841,141 @@ describe('PersonFormComponent', () => {
     }));
   });
 
+  describe('Clear all', () => {
+    const clearAll = () => el().querySelector('button.clear-all') as HTMLButtonElement | null;
+    const dialog = () => document.querySelector('mat-dialog-container');
+    const value = (name: string) => (el().querySelector(`input[formControlName="${name}"]`) as HTMLInputElement).value;
+
+    async function until<T>(condition: () => T): Promise<NonNullable<T>> {
+      let found = condition();
+      for (let i = 0; i < 100 && !found; i++) {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        fixture.detectChanges();
+        found = condition();
+      }
+      expect(found).toBeTruthy();
+      return found as NonNullable<T>;
+    }
+
+    async function answerClearAll(answer: 'confirm' | 'cancel'): Promise<void> {
+      clearAll()!.click();
+      await until(dialog);
+      (document.querySelector(`.dialog-${answer}`) as HTMLButtonElement).click();
+      await until(() => !dialog());
+      await fixture.whenStable();
+      fixture.detectChanges();
+    }
+
+    it('shows once something is filled in on a new person, and not when editing', () => {
+      create();
+      expect(clearAll()).toBeNull();
+
+      setText('nameLatin', 'Sara Ali');
+      fixture.detectChanges();
+      expect(clearAll()).not.toBeNull();
+
+      fixture.destroy();
+      create({ mode: 'edit', draftKey: 'edit-person:7', initial: { nameLatin: 'Omar' } });
+      expect(clearAll()).toBeNull();
+    });
+
+    it('shows while a tag is typed but not added, even with nothing else filled in', () => {
+      create();
+      (el().querySelector('details.more summary') as HTMLElement).click();
+      fixture.detectChanges();
+      const industry = el().querySelectorAll('app-tag-input input')[1] as HTMLInputElement;
+
+      industry.value = 'Banking';
+      industry.dispatchEvent(new Event('input'));
+      fixture.detectChanges();
+      expect(clearAll()).not.toBeNull();
+
+      industry.value = '';
+      industry.dispatchEvent(new Event('input'));
+      fixture.detectChanges();
+      expect(clearAll()).toBeNull();
+    });
+
+    it('once confirmed, empties the whole form and forgets the entry kept on this device', async () => {
+      create();
+      setText('nameLatin', 'Sara Ali');
+      setText('nameAr', 'سارة علي');
+      chooseStrength('weak');
+      const first = el().querySelector('fieldset.contacts input.contact-value') as HTMLInputElement;
+      first.value = '0101 234 5678';
+      first.dispatchEvent(new Event('input'));
+      window.dispatchEvent(new Event('pagehide')); // keeps the draft now rather than after the pause
+      fixture.detectChanges();
+      expect(drafts.load('add-person')).not.toBeNull();
+
+      await answerClearAll('confirm');
+      window.dispatchEvent(new Event('pagehide'));
+
+      expect(value('nameLatin')).toBe('');
+      expect(value('nameAr')).toBe('');
+      expect(el().querySelectorAll('fieldset.contacts .row').length).toBe(1);
+      expect((el().querySelector('fieldset.contacts input.contact-value') as HTMLInputElement).value).toBe('');
+      expect(el().querySelector('mat-radio-button.mat-mdc-radio-checked')).toBeNull();
+      expect(drafts.load('add-person')).toBeNull();
+      expect(clearAll()).toBeNull();
+    });
+
+    it('drops a tag typed but not added, so the next person is saved without it', async () => {
+      create();
+      setText('nameLatin', 'Sara Ali');
+      (el().querySelector('details.more summary') as HTMLElement).click();
+      fixture.detectChanges();
+      const industry = el().querySelectorAll('app-tag-input input')[1] as HTMLInputElement;
+      industry.value = 'Banking';
+      industry.dispatchEvent(new Event('input'));
+      fixture.detectChanges();
+
+      await answerClearAll('confirm');
+      setText('nameLatin', 'Omar Hassan');
+      chooseStrength('weak');
+      await submit();
+
+      expect(submitter.calls.mostRecent().args[0].industries).toEqual([]);
+    });
+
+    it('drops a contact card still being read, so it does not fill the cleared form', async () => {
+      let finishRead!: (text: string) => void;
+      spyOn(File.prototype, 'text').and.callFake(() => new Promise<string>((resolve) => (finishRead = resolve)));
+      create();
+      setText('nameLatin', 'Sara Ali');
+      fixture.detectChanges();
+      const input = el().querySelector('input.card-file') as HTMLInputElement;
+      const files = new DataTransfer();
+      files.items.add(new File([''], 'Omar.vcf', { type: 'text/vcard' }));
+      input.files = files.files;
+      input.dispatchEvent(new Event('change'));
+
+      await answerClearAll('confirm');
+      finishRead(['BEGIN:VCARD', 'FN:Omar Hassan', 'TEL:0122 222 2222', 'END:VCARD'].join('\n'));
+      await new Promise((resolve) => setTimeout(resolve));
+      fixture.detectChanges();
+
+      expect(value('nameLatin')).toBe('');
+      expect((el().querySelector('fieldset.contacts input.contact-value') as HTMLInputElement).value).toBe('');
+      expect((el().querySelector('button.save') as HTMLButtonElement).disabled).toBeFalse();
+    });
+
+    it('asks first and, when cancelled, keeps everything', async () => {
+      create();
+      setText('nameLatin', 'Sara Ali');
+      fixture.detectChanges();
+
+      await answerClearAll('cancel');
+
+      expect(value('nameLatin')).toBe('Sara Ali');
+      expect(clearAll()).not.toBeNull();
+    });
+  });
+
   describe('importing a contact from the phone', () => {
     const giveContacts = (select: () => Promise<unknown>) =>
       Object.defineProperty(navigator, 'contacts', { configurable: true, value: { select } });
-    const atTop = (selector: string) => el().querySelector(`form > ${selector}`) as HTMLElement | null;
+    const atTop = (selector: string) => el().querySelector(`form > .top-actions > ${selector}`) as HTMLElement | null;
     const inContacts = (selector: string) => el().querySelector(`fieldset.contacts ${selector}`) as HTMLElement | null;
     const contactValues = () =>
       Array.from(el().querySelectorAll<HTMLInputElement>('fieldset.contacts input.contact-value')).map((i) => i.value);

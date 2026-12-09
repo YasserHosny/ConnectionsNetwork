@@ -879,6 +879,23 @@ describe('PersonFormComponent', () => {
       expect(clearAll()).toBeNull();
     });
 
+    it('shows while a tag is typed but not added, even with nothing else filled in', () => {
+      create();
+      (el().querySelector('details.more summary') as HTMLElement).click();
+      fixture.detectChanges();
+      const industry = el().querySelectorAll('app-tag-input input')[1] as HTMLInputElement;
+
+      industry.value = 'Banking';
+      industry.dispatchEvent(new Event('input'));
+      fixture.detectChanges();
+      expect(clearAll()).not.toBeNull();
+
+      industry.value = '';
+      industry.dispatchEvent(new Event('input'));
+      fixture.detectChanges();
+      expect(clearAll()).toBeNull();
+    });
+
     it('once confirmed, empties the whole form and forgets the entry kept on this device', async () => {
       create();
       setText('nameLatin', 'Sara Ali');

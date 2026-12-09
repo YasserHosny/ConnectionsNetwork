@@ -320,7 +320,7 @@ const nameRequired = (group: AbstractControl): ValidationErrors | null =>
       }
       <div class="top-actions">
         <ng-container *ngTemplateOutlet="importContact" />
-        @if (mode() === 'add' && filled() && !locked() && !done()) {
+        @if (mode() === 'add' && (filled() || pendingTags()) && !locked() && !done()) {
           <button mat-button type="button" class="clear-all" [disabled]="busy()" (click)="clearAll()">
             {{ 'person.form.clearAll' | translate }}
           </button>
@@ -781,6 +781,8 @@ export class PersonFormComponent implements OnInit, AssistantFormHost {
   private readonly destroyRef = inject(DestroyRef);
   private readonly dialog = inject(MatDialog);
   private readonly tagInputs = viewChildren(TagInputComponent);
+  /** A tag field holds text not yet added (not in the form's value, but Save adds it). */
+  protected readonly pendingTags = computed(() => this.tagInputs().some((tagInput) => tagInput.hasPending()));
   private readonly assistantPanel = viewChild(AssistantPanelComponent);
   /** This submission's Idempotency-Key, from the first attempt until it succeeds. */
   private idempotencyKey: string | null = null;

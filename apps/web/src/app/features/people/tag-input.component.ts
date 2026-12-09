@@ -231,6 +231,8 @@ export class TagInputComponent {
   protected readonly category = signal<SkillCategory | null>(null);
   protected readonly suggestions = signal<TagSuggestion[]>([]);
   protected readonly categoryMissing = signal(false);
+  /** Text typed and not yet added: Save would still add it. */
+  readonly hasPending = computed(() => this.text().trim() !== '');
   protected readonly queries = new Subject<string>();
 
   private readonly trigger = viewChild(MatAutocompleteTrigger);
